@@ -19,7 +19,7 @@ LexiWeb is a privacy-first accessibility platform designed to support individual
 
 ## Technology Stack
 
-- **Frontend:** React, TypeScript, Tailwind CSS
+- **Frontend dashboard:** React, TypeScript, Vite, vanilla CSS
 - **Browser Extension:** WXT, Chrome Manifest V3
 - **Backend:** Python, FastAPI
 - **Artificial Intelligence:** Ollama, Qwen 3.5
@@ -31,6 +31,19 @@ LexiWeb is a privacy-first accessibility platform designed to support individual
 ## Project Status
 
 Currently under active development.
+
+## Repository Structure
+
+- `apps/extension` — WXT browser extension
+- `apps/dashboard` — planned React dashboard
+- `backend` — planned FastAPI service and tests
+- `machine-learning` — datasets, notebooks, training, and evaluation work
+- `docs` — project documentation
+- `.github/workflows` — continuous integration workflows
+
+Only the browser extension is initialized and buildable at this stage. The other
+directories reserve the agreed component boundaries without adding placeholder
+implementations.
 
 ## Core Principles
 

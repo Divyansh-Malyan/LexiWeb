@@ -1,8 +1,8 @@
 {
-  "name": "wxt-react-starter",
-  "version": "0.0.0",
+  "name": "lexiweb-extension",
+  "version": "0.1.0",
   "private": true,
-  "description": "manifest.json description",
+  "description": "Privacy-first reading accessibility tools for people with dyslexia.",
   "type": "module",
   "scripts": {
     "dev": "wxt",
@@ -15,6 +15,10 @@
     "postinstall": "wxt prepare"
   },
   "dependencies": {
+    "@fontsource/lexend": "^5.3.0",
+    "@fontsource/opendyslexic": "^5.3.0",
+    "@mozilla/readability": "^0.6.0",
+    "dompurify": "^3.5.1",
     "react": "^19.2.4",
     "react-dom": "^19.2.4"
   },
