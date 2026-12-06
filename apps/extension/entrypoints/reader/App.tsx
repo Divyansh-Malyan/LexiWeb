@@ -33,6 +33,7 @@ import {
   type ReaderSession,
   type ReaderTocPreferences,
 } from '../../types/reader';
+import ReaderNarration from '../../components/ReaderNarration';
 
 import './App.css';
 
@@ -112,6 +113,7 @@ function App() {
   const [activeHeading, setActiveHeading] = useState('');
   const [imagesLoaded, setImagesLoaded] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [articleElement, setArticleElement] = useState<HTMLElement | null>(null);
   const [tocExpanded, setTocExpanded] = useState(
     () => !window.matchMedia('(max-width: 900px)').matches
   );
@@ -123,6 +125,10 @@ function App() {
   const navigationTarget = useRef<string | null>(null);
   const preferenceRevision = useRef(0);
   const preferenceQueue = useRef<Promise<void>>(Promise.resolve());
+  const updateArticleRef = useCallback((element: HTMLElement | null) => {
+    articleRef.current = element;
+    setArticleElement(element);
+  }, []);
 
   const articleId = useMemo(
     () => new URLSearchParams(window.location.search).get('id') ?? '',
@@ -520,6 +526,7 @@ function App() {
         </a>
         <span className="progress-label" aria-label={`${progress}% read`}>{progress}%</span>
         <div className="toolbar-actions">
+            <ReaderNarration article={articleElement} articleTitle={session.article.title} />
           <button
             type="button"
             aria-expanded={settingsOpen}
@@ -647,7 +654,7 @@ function App() {
           </section>
 
           <article
-            ref={articleRef}
+            ref={updateArticleRef}
             className={`reader-article ${preferences.centerReadingContent ? '' : 'not-centered'}`}
             dangerouslySetInnerHTML={{ __html: preparedContent.html }}
           />

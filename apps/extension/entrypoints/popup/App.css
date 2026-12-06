@@ -85,6 +85,61 @@
   flex-shrink: 0;
 }
 
+.ai-narration-panel {
+  display: grid;
+  flex-shrink: 0;
+  gap: 7px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-secondary);
+  font-size: 11px;
+}
+
+.ai-narration-panel p,
+.ai-narration-panel small {
+  margin: 0;
+  color: var(--muted);
+}
+
+.ai-narration-panel button,
+.ai-narration-panel select {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--primary);
+}
+
+.ai-narration-heading,
+.ai-narration-installed,
+.ai-narration-installed label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ai-narration-heading {
+  justify-content: space-between;
+}
+
+.ai-narration-heading div {
+  display: grid;
+}
+
+.ai-narration-heading > span {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.ai-narration-installed {
+  flex-wrap: wrap;
+}
+
+.ai-narration-panel progress {
+  width: 100%;
+}
+
 .preview-header {
   display: flex;
   align-items: center;

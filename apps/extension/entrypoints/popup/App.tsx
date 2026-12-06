@@ -64,6 +64,18 @@ import {
   type ReaderSession,
   type ReaderTocPreferences,
 } from '../../types/reader';
+import { openSelectionNarration } from '../../services/ttsSession';
+import {
+  cancelTtsModelInstall,
+  DEFAULT_TTS_MODEL_STATE,
+  getTtsModelState,
+  installTtsModel,
+  removeTtsModel,
+  subscribeTtsModelState,
+} from '../../services/ttsModelManager';
+import { getNarrationPreferences, saveNarrationPreferences } from '../../services/ttsStorage';
+import { KOKORO_VOICES } from '../../constants/tts';
+import type { TtsModelState } from '../../types/ttsModel';
 
 import { useDebounce } from '../../hooks/useDebounce';
 
@@ -207,6 +219,8 @@ function App() {
   const [readerLoading, setReaderLoading] = useState(false);
   const [readerSessionId, setReaderSessionId] = useState<string | null>(null);
   const [readerSourceHostname, setReaderSourceHostname] = useState('');
+  const [modelState, setModelState] = useState<TtsModelState>(DEFAULT_TTS_MODEL_STATE);
+  const [narratorVoice, setNarratorVoice] = useState('af_heart');
 
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
@@ -255,6 +269,24 @@ function App() {
   const storageQueue = useRef<Promise<void>>(
     Promise.resolve()
   );
+
+  useEffect(() => {
+    void getTtsModelState().then(setModelState).catch(() => {});
+    void getNarrationPreferences().then((value) => setNarratorVoice(value.voice)).catch(() => {});
+    return subscribeTtsModelState(setModelState);
+  }, []);
+
+  async function updateNarratorVoice(voice: string) {
+    const preferences = await getNarrationPreferences();
+    const supported = voice === 'am_michael' ? voice : 'af_heart';
+    setNarratorVoice(supported);
+    await saveNarrationPreferences({ ...preferences, voice: supported });
+  }
+
+  async function handleRemoveNarrationModel() {
+    if (!window.confirm('Remove the downloaded Kokoro model and narrator voices?')) return;
+    setModelState(await removeTtsModel());
+  }
 
   // ========================================
   // Debounced preferences
@@ -1072,6 +1104,28 @@ function App() {
     }
   }
 
+  async function handleReadSelection() {
+    if (readerLoading) return;
+    setReaderLoading(true);
+    setError('');
+    setStatus('Preparing selected text narration...');
+    try {
+      const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+      if (tab?.id === undefined || !tab.url || !getSiteOrigin(tab.url)) {
+        throw new Error('Selected-text narration is unavailable on this browser page.');
+      }
+      await openSelectionNarration(tab.id, tab.url);
+      setStatus('Narration opened in a persistent tab.');
+    } catch (selectionError) {
+      setError(selectionError instanceof Error
+        ? selectionError.message
+        : 'Unable to narrate the selected text.');
+      setStatus('');
+    } finally {
+      setReaderLoading(false);
+    }
+  }
+
   // ========================================
   // Reading preview theme
   // ========================================
@@ -1230,6 +1284,42 @@ function App() {
           <small>Read this article in a distraction-free tab</small>
         </span>
       </button>}
+
+      {!readerSessionId && <button
+        type="button"
+        className="reader-mode-button"
+        onClick={() => void handleReadSelection()}
+        disabled={readerLoading || !siteOrigin}
+      >
+        <span aria-hidden="true">▶</span>
+        <span>
+          <strong>Read selected text</strong>
+          <small>Continue listening after the popup closes</small>
+        </span>
+      </button>}
+
+      <section className="ai-narration-panel" aria-label="AI narration setup">
+        <div className="ai-narration-heading">
+          <div><strong>AI Narration</strong><small>{modelState.stage}</small></div>
+          {['INSTALLED', 'READY'].includes(modelState.lifecycle) && <span>Installed</span>}
+        </div>
+        {modelState.lifecycle === 'NOT_INSTALLED' && <>
+          <p>Optional one-time Kokoro setup. Model files stay on this device. Expected download is several hundred MB.</p>
+          <button type="button" onClick={() => void installTtsModel().then(setModelState)}>Enable AI narration</button>
+        </>}
+        {['DOWNLOADING', 'VERIFYING', 'CHECKING'].includes(modelState.lifecycle) && <>
+          <progress value={modelState.percent ?? undefined} max="100" />
+          <small>{modelState.percent === null ? 'Working…' : `${modelState.percent.toFixed(1)}%`} · {(modelState.downloadedBytes / 1024 / 1024).toFixed(1)} MB{modelState.totalBytes ? ` / ${(modelState.totalBytes / 1024 / 1024).toFixed(1)} MB` : ''}</small>
+          {modelState.lifecycle === 'DOWNLOADING' && <button type="button" onClick={() => void cancelTtsModelInstall().then(setModelState)}>Cancel</button>}
+          <p>Setup continues after this popup closes.</p>
+        </>}
+        {['INSTALLED', 'READY'].includes(modelState.lifecycle) && <div className="ai-narration-installed">
+          <span>{(modelState.storageBytes / 1024 / 1024).toFixed(1)} MB stored</span>
+          <label>Voice<select value={narratorVoice} onChange={(event) => void updateNarratorVoice(event.target.value)}>{KOKORO_VOICES.map((voice) => <option key={voice[0]} value={voice[0]}>{voice[1]} · {voice[3]}</option>)}</select></label>
+          <button type="button" onClick={() => void handleRemoveNarrationModel()}>Remove model</button>
+        </div>}
+        {modelState.lifecycle === 'ERROR' && <><p role="alert">{modelState.error}</p><button type="button" onClick={() => void installTtsModel().then(setModelState)}>Retry setup</button></>}
+      </section>
 
       {/* Persistent reading preview */}
 

@@ -32,6 +32,18 @@
   color: var(--reader-text);
 }
 
+.selection-narration-page {
+  --reader-background: #faf9f5;
+  --reader-text: #263d32;
+  --reader-link: #315b49;
+  --reader-font: Georgia, 'Times New Roman', serif;
+  --reader-font-size: 18px;
+  --reader-line-height: 1.8;
+  --reader-letter-spacing: 0.5px;
+  --reader-word-spacing: 1px;
+  --reader-align: left;
+}
+
 .progress-track {
   position: fixed;
   inset: 0 0 auto;
@@ -104,6 +116,268 @@
   font-size: 12px;
   font-weight: 600;
   text-decoration: none;
+}
+
+.narration-player {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 30;
+  display: grid;
+  background: color-mix(in srgb, var(--reader-background) 97%, transparent);
+  color: var(--reader-text);
+  box-shadow: 0 -10px 34px rgb(0 0 0 / 20%);
+  backdrop-filter: blur(14px);
+}
+
+.narration-audio-output {
+  position: fixed;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+body:has(.narration-player) .reader-layout {
+  padding-bottom: 190px;
+}
+
+.narration-compact {
+  display: flex;
+  align-items: center;
+  width: min(100%, 1180px);
+  min-height: 82px;
+  margin-inline: auto;
+  padding: 10px clamp(12px, 3vw, 32px) 8px;
+  gap: 8px;
+}
+
+.narration-compact button,
+.narration-model-actions button,
+.voice-grid button,
+.narration-error button,
+.voice-filters button,
+.narration-settings-header button {
+  padding: 7px 10px;
+  border: 1px solid var(--reader-link);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--reader-link);
+  font: inherit;
+}
+
+.narration-compact .narration-play {
+  background: #315b49;
+  color: white;
+}
+
+.narration-summary {
+  display: grid;
+  min-width: 0;
+  margin-right: auto;
+}
+
+.narration-summary strong,
+.narration-summary span,
+.narration-summary small {
+  max-width: min(38vw, 430px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.narration-summary span,
+.narration-summary small,
+.narration-model-actions,
+.narration-controls {
+  color: color-mix(in srgb, var(--reader-text) 72%, transparent);
+  font-size: 12px;
+}
+
+.narration-player progress {
+  width: 100%;
+  height: 4px;
+  border: 0;
+  accent-color: #609b7d;
+}
+
+.narration-settings {
+  width: min(calc(100% - 24px), 980px);
+  max-height: calc(100dvh - 110px);
+  margin: 12px auto 0;
+  padding: 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid color-mix(in srgb, var(--reader-text) 20%, transparent);
+  border-radius: 14px;
+  background: var(--reader-background);
+  box-shadow: 0 -10px 32px rgb(0 0 0 / 16%);
+}
+
+.narration-settings-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 14px;
+}
+
+.narration-settings-header div {
+  display: grid;
+}
+
+.narration-settings-header span,
+.narration-download-note {
+  color: color-mix(in srgb, var(--reader-text) 72%, transparent);
+  font-size: 12px;
+}
+
+.narration-controls,
+.narration-model-actions,
+.voice-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+
+.narration-controls label:not(.check-setting) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.voice-library > strong {
+  display: block;
+  margin-top: 14px;
+  font-weight: 700;
+}
+
+.voice-filters {
+  margin-block: 10px;
+}
+
+.voice-filters input,
+.voice-filters select,
+.narration-controls select {
+  min-width: 0;
+  padding: 6px;
+  border: 1px solid color-mix(in srgb, var(--reader-text) 20%, transparent);
+  border-radius: 6px;
+  background: var(--reader-background);
+  color: var(--reader-text);
+}
+
+.voice-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  gap: 7px;
+}
+
+.voice-grid button {
+  display: grid;
+  text-align: left;
+}
+
+.voice-grid button.selected {
+  background: #315b49;
+  color: white;
+}
+
+.voice-grid small {
+  font-size: 9px;
+  opacity: 0.8;
+}
+
+.narration-model-actions span {
+  margin-right: auto;
+}
+
+.narration-error {
+  margin: 0;
+  color: #a03939;
+  font-size: 12px;
+}
+
+.narration-download-note {
+  margin: 10px 0 0;
+}
+
+.narration-tuning {
+  display: grid;
+  gap: 9px;
+  margin-top: 14px;
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, var(--reader-text) 18%, transparent);
+  border-radius: 9px;
+}
+
+.narration-tuning label:not(.check-setting) {
+  display: grid;
+  grid-template-columns: minmax(150px, 1fr) minmax(120px, 2fr) 52px;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.narration-tuning button {
+  justify-self: start;
+  padding: 6px 9px;
+  border: 1px solid var(--reader-link);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--reader-link);
+}
+
+.narration-diagnostics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 14px 0;
+}
+
+.narration-diagnostics div {
+  display: grid;
+  padding: 8px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--reader-text) 6%, transparent);
+}
+
+.narration-diagnostics dt,
+.narration-diagnostics dd {
+  margin: 0;
+  font-size: 11px;
+}
+
+.narration-diagnostics dd {
+  font-weight: 700;
+}
+
+.narration-speed select,
+.narration-volume input {
+  max-width: 100px;
+}
+
+.narration-speed select {
+  padding: 6px;
+  border: 1px solid color-mix(in srgb, var(--reader-text) 20%, transparent);
+  border-radius: 6px;
+  background: var(--reader-background);
+  color: var(--reader-text);
+}
+
+.narration-volume {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+}
+
+.reader-article .narration-active {
+  border-radius: 5px;
+  background: color-mix(in srgb, #f4d35e 34%, transparent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, #f4d35e 34%, transparent);
 }
 
 .reader-layout {
@@ -426,6 +700,14 @@
   line-height: 1.6;
 }
 
+.selection-narration-main {
+  padding: 40px clamp(18px, 8vw, 120px) 280px;
+}
+
+.selection-narration-main .reader-article {
+  margin-top: 0;
+}
+
 @media (max-width: 900px) {
   .reader-layout {
     grid-template-columns: 1fr;
@@ -470,6 +752,41 @@
   .reader-settings-panel {
     top: 112px;
     right: 12px;
+  }
+
+  .narration-player {
+    right: 0;
+    bottom: 0;
+    left: 0;
+  }
+
+  .narration-compact {
+    flex-wrap: wrap;
+    min-height: 104px;
+  }
+
+  .narration-summary {
+    order: -1;
+    width: 100%;
+  }
+
+  .narration-summary strong,
+  .narration-summary span,
+  .narration-summary small {
+    max-width: 100%;
+  }
+
+  .narration-volume {
+    display: none;
+  }
+
+  .narration-tuning label:not(.check-setting),
+  .narration-diagnostics {
+    grid-template-columns: 1fr;
+  }
+
+  body:has(.narration-player) .reader-layout {
+    padding-bottom: 230px;
   }
 }
 

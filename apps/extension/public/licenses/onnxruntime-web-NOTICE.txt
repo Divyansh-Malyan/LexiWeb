@@ -1,0 +1,8 @@
+ONNX Runtime Web is distributed under the MIT License.
+
+Project: https://github.com/microsoft/onnxruntime
+Copyright (c) Microsoft Corporation.
+
+The complete license and third-party notices are available from the project
+repository above. This distribution uses the unmodified browser runtime
+artifacts supplied by the onnxruntime-web npm package.

@@ -9,7 +9,11 @@ export default defineConfig({
     description:
       'Privacy-first reading accessibility tools for people with dyslexia.',
     version: '0.1.0',
-    permissions: ['activeTab', 'scripting', 'storage'],
+    permissions: ['activeTab', 'scripting', 'storage', 'offscreen', 'alarms'],
+    host_permissions: ['https://huggingface.co/*'],
+    content_security_policy: {
+      extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'",
+    },
     optional_host_permissions: [
       'https://*/*',
       'http://*/*',
