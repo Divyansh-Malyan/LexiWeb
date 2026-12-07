@@ -68,7 +68,8 @@ export async function initializeKokoro(
 export async function generateKokoroSpeech(
   text: string,
   voice: string,
-  onProgress?: (progress: TtsLoadProgress) => void
+  onProgress?: (progress: TtsLoadProgress) => void,
+  shouldGenerate: () => boolean = () => true
 ): Promise<GeneratedSpeech> {
   let resolveResult: (value: GeneratedSpeech) => void = () => {};
   let rejectResult: (reason?: unknown) => void = () => {};
@@ -78,7 +79,9 @@ export async function generateKokoroSpeech(
   });
   generationQueue = generationQueue.catch(() => {}).then(async () => {
     try {
+      if (!shouldGenerate()) throw new DOMException('Stale narration generation', 'AbortError');
       const model = await initializeKokoro(onProgress);
+      if (!shouldGenerate()) throw new DOMException('Stale narration generation', 'AbortError');
       const startedAt = performance.now();
       const audio = await model.generate(text, { voice: voice as 'af_heart' });
       resolveResult({

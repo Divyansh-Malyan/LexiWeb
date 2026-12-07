@@ -24,6 +24,12 @@ export const DEFAULT_TTS_MODEL_STATE: TtsModelState = {
 };
 
 async function send(request: TtsModelRequest): Promise<TtsModelState> {
+  try {
+    const response = await browser.runtime.sendMessage(request) as TtsModelState | undefined;
+    if (response?.lifecycle) return { ...DEFAULT_TTS_MODEL_STATE, ...response };
+  } catch {
+    // Fall back to the persisted command path if the service worker is restarting.
+  }
   await browser.storage.local.set({
     [TTS_MODEL_COMMAND_KEY]: { id: crypto.randomUUID(), request, createdAt: Date.now() },
   });

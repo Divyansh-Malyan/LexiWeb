@@ -17,6 +17,7 @@ export const DEFAULT_PREFERENCES: ReadingPreferences = {
   focusOpacity: 70,
   focusColor: 'black',
   focusTracking: 'mouse',
+  instantLookupEnabled: true,
   readingWidthEnabled: false,
   readingWidth: 65,
   centerReadingContent: true,

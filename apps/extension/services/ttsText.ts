@@ -123,6 +123,8 @@ export function collectArticleSpeechChunks(
         id: `${elementIndex}:${partIndex}`,
         text: part,
         element,
+        passageId: String(elementIndex),
+        mode: 'article',
         boundary: partIndex < parts.length - 1 ? 'sentence' : heading ? 'heading' : list ? 'list' : 'paragraph',
       });
     }
@@ -130,13 +132,29 @@ export function collectArticleSpeechChunks(
   return chunks;
 }
 
-export function createSelectionChunk(
-  selection: Selection,
+export function createSelectionSpeechChunks(
+  selectedText: string,
+  sourceRange: Range,
   preferences?: Pick<NarrationPreferences, 'smartAbbreviations' | 'skipCitations'>
-): SpeechChunk | null {
-  const text = normalizeNarrationText(selection.toString(), preferences);
-  if (text.length < 2) return null;
-  const node = selection.anchorNode;
-  const element = node instanceof HTMLElement ? node : node?.parentElement ?? null;
-  return { id: `selection:${Date.now()}`, text, element, boundary: 'paragraph' };
+): SpeechChunk[] {
+  const selectionId = `selection:${Date.now()}`;
+  const paragraphs = selectedText.split(/\n+/).map((value) => value.trim()).filter(Boolean);
+  const chunks: SpeechChunk[] = [];
+  for (const [paragraphIndex, paragraph] of paragraphs.entries()) {
+    const normalized = normalizeNarrationText(paragraph, preferences);
+    if (!normalized) continue;
+    const parts = splitParagraph(normalized, chunks.length === 0);
+    for (const [partIndex, part] of parts.entries()) {
+      chunks.push({
+        id: `${selectionId}:${paragraphIndex}:${partIndex}`,
+        text: part,
+        element: null,
+        passageId: `${selectionId}:${paragraphIndex}`,
+        mode: 'selection',
+        sourceRange: sourceRange.cloneRange(),
+        boundary: partIndex < parts.length - 1 ? 'sentence' : 'paragraph',
+      });
+    }
+  }
+  return chunks;
 }

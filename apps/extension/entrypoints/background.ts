@@ -3,8 +3,10 @@ import { browser } from 'wxt/browser';
 import '../services/ttsModelCoordinator';
 import { getSitePreferences } from '../services/siteStorage';
 import { getSiteOrigin, hasSitePermission } from '../services/sitePermissions';
+import { registerDictionaryLookup } from '../services/dictionaryLookup';
 
 export default defineBackground(() => {
+  registerDictionaryLookup();
   browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     if (changeInfo.status !== 'complete' || !tab.url) return;
     void restoreReadingAssistance(tabId, tab.url);

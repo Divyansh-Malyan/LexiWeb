@@ -73,7 +73,11 @@ import {
   removeTtsModel,
   subscribeTtsModelState,
 } from '../../services/ttsModelManager';
-import { getNarrationPreferences, saveNarrationPreferences } from '../../services/ttsStorage';
+import {
+  getNarrationPreferences,
+  saveNarrationPreferences,
+  subscribeNarrationPreferences,
+} from '../../services/ttsStorage';
 import { KOKORO_VOICES } from '../../constants/tts';
 import type { TtsModelState } from '../../types/ttsModel';
 
@@ -178,6 +182,7 @@ function arePreferencesEqual(
     first.focusOpacity === second.focusOpacity &&
     first.focusColor === second.focusColor &&
     first.focusTracking === second.focusTracking &&
+    first.instantLookupEnabled === second.instantLookupEnabled &&
     first.readingWidthEnabled === second.readingWidthEnabled &&
     first.readingWidth === second.readingWidth &&
     first.centerReadingContent === second.centerReadingContent
@@ -273,7 +278,12 @@ function App() {
   useEffect(() => {
     void getTtsModelState().then(setModelState).catch(() => {});
     void getNarrationPreferences().then((value) => setNarratorVoice(value.voice)).catch(() => {});
-    return subscribeTtsModelState(setModelState);
+    const unsubscribeModel = subscribeTtsModelState(setModelState);
+    const unsubscribeNarration = subscribeNarrationPreferences((value) => setNarratorVoice(value.voice));
+    return () => {
+      unsubscribeModel();
+      unsubscribeNarration();
+    };
   }, []);
 
   async function updateNarratorVoice(voice: string) {
@@ -1730,6 +1740,15 @@ function App() {
                 >
                   Focus Mode
                 </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeToolsTab === 'lookup'}
+                  className={activeToolsTab === 'lookup' ? 'active' : ''}
+                  onClick={() => handleToolsTabChange('lookup')}
+                >
+                  Word Lookup
+                </button>
               </div>
 
               {activeToolsTab === 'ruler' && (
@@ -1934,6 +1953,34 @@ function App() {
                         : 'Move the pointer to guide the reading window. Press Escape to exit.'}
                   </p>
 
+                </div>
+              )}
+
+              {activeToolsTab === 'lookup' && (
+                <div className="tool-controls lookup-settings">
+                  {!enabled && !readerSessionId && (
+                    <p className="ruler-disabled-note">
+                      Turn on Reading assistance to use word lookup on this webpage.
+                    </p>
+                  )}
+                  <div className="ruler-toggle-row">
+                    <div>
+                      <span className="control-label">Instant Word Lookup</span>
+                      <p className="helper-text">
+                        Double-click a word to see its offline dictionary definition.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-label="Instant Word Lookup"
+                      aria-checked={preferences.instantLookupEnabled}
+                      className={`toggle-switch ${preferences.instantLookupEnabled ? 'enabled' : ''}`}
+                      onClick={() => updatePreference('instantLookupEnabled', !preferences.instantLookupEnabled)}
+                    >
+                      <span className="toggle-thumb" />
+                    </button>
+                  </div>
                 </div>
               )}
 

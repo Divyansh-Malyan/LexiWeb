@@ -53,6 +53,7 @@ export interface ReadingPreferences {
   focusOpacity: number;
   focusColor: FocusColor;
   focusTracking: FocusTracking;
+  instantLookupEnabled: boolean;
   readingWidthEnabled: boolean;
   readingWidth: number;
   centerReadingContent: boolean;

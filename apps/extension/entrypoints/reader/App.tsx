@@ -19,6 +19,7 @@ import {
 } from '../../services/reader';
 import { runReadingRuler } from '../../utils/readingRuler';
 import { runFocusMode } from '../../utils/focusMode';
+import { runInstantLookup } from '../../utils/instantLookup';
 import type {
   FontFamily,
   ReadingPreferences,
@@ -173,6 +174,11 @@ function App() {
       });
     return () => { cancelled = true; };
   }, [articleId]);
+
+  useEffect(() => {
+    runInstantLookup({ enabled: preferences.instantLookupEnabled });
+    return () => runInstantLookup(null);
+  }, [preferences.instantLookupEnabled]);
 
   useEffect(() => {
     const sessionKey = getReaderSessionKey(articleId);
@@ -588,6 +594,7 @@ function App() {
               <label>Ruler opacity <output>{preferences.rulerOpacity}%</output><input type="range" min="10" max="70" step="5" value={preferences.rulerOpacity} disabled={!preferences.rulerEnabled} onChange={(event) => updatePreference('rulerOpacity', Number(event.target.value))} /></label>
               <label>Ruler colour<select value={preferences.rulerColor} disabled={!preferences.rulerEnabled} onChange={(event) => updatePreference('rulerColor', event.target.value as RulerColor)}>{(['yellow', 'green', 'blue', 'pink', 'purple'] as RulerColor[]).map((color) => <option key={color} value={color}>{color}</option>)}</select></label>
               <label className="check-setting"><input type="checkbox" checked={preferences.focusEnabled} onChange={(event) => updatePreference('focusEnabled', event.target.checked)} /> Focus Mode</label>
+              <label className="check-setting"><input type="checkbox" checked={preferences.instantLookupEnabled} onChange={(event) => updatePreference('instantLookupEnabled', event.target.checked)} /> Instant Word Lookup</label>
               <label>Focus height <output>{preferences.focusHeight}px</output><input type="range" min="40" max="400" step="10" value={preferences.focusHeight} disabled={!preferences.focusEnabled} onChange={(event) => updatePreference('focusHeight', Number(event.target.value))} /></label>
               <label>Dimming <output>{preferences.focusOpacity}%</output><input type="range" min="0" max="90" step="5" value={preferences.focusOpacity} disabled={!preferences.focusEnabled} onChange={(event) => updatePreference('focusOpacity', Number(event.target.value))} /></label>
               <label>Overlay<select value={preferences.focusColor} disabled={!preferences.focusEnabled} onChange={(event) => updatePreference('focusColor', event.target.value as FocusColor)}><option value="black">Black</option><option value="white">White</option></select></label>

@@ -12,6 +12,9 @@
     "zip": "wxt zip",
     "zip:firefox": "wxt zip -b firefox",
     "compile": "tsc --noEmit",
+    "test:dictionary": "node --experimental-strip-types --test tests/dictionaryCore.test.ts",
+    "test:narration": "node --experimental-strip-types --test tests/narrationRequest.test.ts",
+    "dictionary:build": "node scripts/preprocess-wordnet.mjs",
     "postinstall": "wxt prepare"
   },
   "dependencies": {

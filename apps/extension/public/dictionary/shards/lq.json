@@ -1,0 +1,1 @@
+{"entries":{"lqg controller":[{"p":"noun","d":"a controller that is the combination of a Kalman filter i.e. a linear-quadratic estimator (LQE) with a linear-quadratic regulator (LQR).","e":["The LQG controller itself is a dynamic system like the system it controls."],"s":["linear-quadratic-gaussian controller"]}]},"exceptions":{}}

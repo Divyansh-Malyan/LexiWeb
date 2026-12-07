@@ -1,7 +1,5 @@
 import { browser } from 'wxt/browser';
 
-import { normalizeNarrationText } from './ttsText';
-
 const TTS_SESSION_PREFIX = 'lexiweb:tts-selection:';
 
 interface SelectionNarrationSession {
@@ -18,7 +16,7 @@ export async function openSelectionNarration(
     target: { tabId },
     func: () => window.getSelection()?.toString() ?? '',
   });
-  const text = normalizeNarrationText(results[0]?.result ?? '');
+  const text = (results[0]?.result ?? '').trim();
   if (text.length < 2) throw new Error('Select some webpage text first.');
   const id = crypto.randomUUID();
   const session: SelectionNarrationSession = {

@@ -5,6 +5,7 @@ import { THEME_COLORS } from '../constants/themes';
 import { DEFAULT_PREFERENCES } from '../constants/defaults';
 import { runReadingRuler } from '../utils/readingRuler';
 import { runFocusMode } from '../utils/focusMode';
+import { runInstantLookup } from '../utils/instantLookup';
 import { defineUnlistedScript } from 'wxt/utils/define-unlisted-script';
 
 export default defineUnlistedScript(async () => {
@@ -62,6 +63,8 @@ export default defineUnlistedScript(async () => {
         }
       : null
   );
+
+  runInstantLookup({ enabled: preferences.instantLookupEnabled });
 
   if (preferences.theme === 'original') {
     runThemeEngine(null);

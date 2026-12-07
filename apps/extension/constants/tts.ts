@@ -8,7 +8,7 @@ export const DEFAULT_NARRATION_PREFERENCES: NarrationPreferences = {
   playbackRate: 1,
   volume: 0.8,
   highlightEnabled: true,
-  autoScrollEnabled: false,
+  autoScrollEnabled: true,
   sentencePauseMs: 300,
   paragraphPauseMs: 650,
   headingPauseMs: 900,

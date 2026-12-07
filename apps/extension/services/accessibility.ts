@@ -22,6 +22,7 @@ import {
   runFocusMode,
   type FocusModeConfig,
 } from '../utils/focusMode';
+import { runInstantLookup } from '../utils/instantLookup';
 
 // ==========================================
 // Get active tab
@@ -145,6 +146,14 @@ export async function applyPreferences(
     });
   }
 
+  if (!previousPreferences || previousPreferences.instantLookupEnabled !== preferences.instantLookupEnabled) {
+    await browser.scripting.executeScript({
+      target: { tabId },
+      func: runInstantLookup,
+      args: [{ enabled: preferences.instantLookupEnabled }],
+    });
+  }
+
   if (
     !previousPreferences ||
     previousPreferences.focusEnabled !== preferences.focusEnabled ||
@@ -220,6 +229,8 @@ export async function getAppliedPreferences():
 
 export async function resetAppearance(): Promise<void> {
   const tabId = await getActiveTabId();
+
+  await browser.scripting.executeScript({ target: { tabId }, func: runInstantLookup, args: [null] });
 
   // Remove Focus Mode and all of its listeners.
 

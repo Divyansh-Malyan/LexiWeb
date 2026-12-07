@@ -85,7 +85,7 @@ async function inspectCaches(): Promise<{ valid: boolean; bytes: number }> {
   for (const request of await modelCache.keys()) {
     const response = await modelCache.match(request);
     if (!response) continue;
-    bytes += Number(response.headers.get('content-length')) || 1;
+    bytes += Number(response.headers.get('content-length')) || (await response.clone().blob()).size;
     modelFiles.add(new URL(request.url).pathname.split('/').pop() ?? '');
   }
   const voiceCache = await caches.open(VOICE_CACHE);
@@ -93,7 +93,7 @@ async function inspectCaches(): Promise<{ valid: boolean; bytes: number }> {
   for (const request of await voiceCache.keys()) {
     const response = await voiceCache.match(request);
     if (!response) continue;
-    bytes += Number(response.headers.get('content-length')) || 1;
+    bytes += Number(response.headers.get('content-length')) || (await response.clone().blob()).size;
     for (const voice of REQUIRED_VOICES) if (request.url.endsWith(`/voices/${voice}.bin`)) voices.add(voice);
   }
   return {

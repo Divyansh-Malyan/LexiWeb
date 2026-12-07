@@ -131,6 +131,41 @@
   backdrop-filter: blur(14px);
 }
 
+.narration-close {
+  position: absolute;
+  top: 50%;
+  right: max(12px, env(safe-area-inset-right));
+  display: grid;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  place-items: center;
+  transform: translateY(-50%);
+  border: 1px solid color-mix(in srgb, var(--reader-text) 24%, transparent);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--reader-text);
+  font: 22px/1 system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.narration-close:hover,
+.narration-close:focus-visible {
+  border-color: var(--reader-link);
+  color: var(--reader-link);
+}
+
+.narration-close:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--reader-link) 35%, transparent);
+  outline-offset: 2px;
+}
+
+.narration-completed {
+  color: color-mix(in srgb, var(--reader-text) 72%, transparent);
+  font-size: 12px;
+  font-weight: 700;
+}
+
 .narration-audio-output {
   position: fixed;
   width: 1px;
@@ -140,17 +175,18 @@
 }
 
 body:has(.narration-player) .reader-layout {
-  padding-bottom: 190px;
+  padding-bottom: 116px;
 }
 
 .narration-compact {
   display: flex;
   align-items: center;
-  width: min(100%, 1180px);
-  min-height: 82px;
+  justify-content: center;
+  width: min(100%, 680px);
+  min-height: 68px;
   margin-inline: auto;
-  padding: 10px clamp(12px, 3vw, 32px) 8px;
-  gap: 8px;
+  padding: 8px 16px;
+  gap: 10px;
 }
 
 .narration-compact button,
@@ -167,9 +203,169 @@ body:has(.narration-player) .reader-layout {
   font: inherit;
 }
 
+.narration-compact > button {
+  display: grid;
+  width: 40px;
+  height: 40px;
+  padding: 9px;
+  place-items: center;
+  border-color: color-mix(in srgb, var(--reader-text) 24%, transparent);
+  border-radius: 50%;
+  color: var(--reader-text);
+  cursor: pointer;
+}
+
+.narration-compact > button:hover:not(:disabled),
+.narration-compact > button:focus-visible {
+  border-color: var(--reader-link);
+  color: var(--reader-link);
+}
+
+.narration-compact > button:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--reader-link) 35%, transparent);
+  outline-offset: 2px;
+}
+
+.narration-compact > button:disabled {
+  cursor: default;
+  opacity: 0.35;
+}
+
+.narration-compact svg {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2;
+}
+
 .narration-compact .narration-play {
+  width: 48px;
+  height: 48px;
   background: #315b49;
   color: white;
+}
+
+.narration-compact .narration-play.autoplay-blocked {
+  width: auto;
+  padding-inline: 14px;
+  border-radius: 999px;
+}
+
+.narration-progress {
+  display: grid;
+  width: 64px;
+  gap: 4px;
+  color: color-mix(in srgb, var(--reader-text) 72%, transparent);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.narration-player .narration-progress progress {
+  width: 100%;
+  height: 3px;
+}
+
+.narration-option {
+  display: grid;
+  gap: 2px;
+  color: color-mix(in srgb, var(--reader-text) 72%, transparent);
+  font-size: 10px;
+}
+
+.narration-option select {
+  max-width: 150px;
+  min-height: 34px;
+  padding: 5px 24px 5px 7px;
+  border: 1px solid color-mix(in srgb, var(--reader-text) 24%, transparent);
+  border-radius: 7px;
+  background: var(--reader-background);
+  color: var(--reader-text);
+  font: inherit;
+  font-size: 12px;
+}
+
+.narration-option select:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--reader-link) 35%, transparent);
+  outline-offset: 2px;
+}
+
+.narration-live-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.narration-preparing,
+.narration-setup-content {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: min(100%, 680px);
+  min-height: 68px;
+  margin-inline: auto;
+  padding: 10px 16px;
+  gap: 12px;
+}
+
+.narration-spinner {
+  width: 18px;
+  height: 18px;
+  border: 2px solid color-mix(in srgb, var(--reader-text) 20%, transparent);
+  border-top-color: var(--reader-link);
+  border-radius: 50%;
+  animation: narration-spin 0.8s linear infinite;
+}
+
+.narration-setup-content {
+  justify-content: flex-start;
+}
+
+.narration-setup-content > div:first-child {
+  min-width: 0;
+  margin-right: auto;
+}
+
+.narration-setup-content p {
+  margin: 3px 0 0;
+  color: color-mix(in srgb, var(--reader-text) 72%, transparent);
+  font-size: 12px;
+}
+
+.narration-setup-content button {
+  flex: none;
+  padding: 7px 10px;
+  border: 1px solid var(--reader-link);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--reader-link);
+  font: inherit;
+}
+
+.narration-setup-progress {
+  display: grid;
+  min-width: 130px;
+  gap: 3px;
+  font-size: 11px;
+  text-align: right;
+}
+
+.narration-setup-progress progress {
+  width: 130px;
+  height: 5px;
+}
+
+@keyframes narration-spin {
+  to { transform: rotate(360deg); }
 }
 
 .narration-summary {
@@ -378,6 +574,11 @@ body:has(.narration-player) .reader-layout {
   border-radius: 5px;
   background: color-mix(in srgb, #f4d35e 34%, transparent);
   box-shadow: 0 0 0 4px color-mix(in srgb, #f4d35e 34%, transparent);
+}
+
+::highlight(lexiweb-narration-selection) {
+  color: inherit;
+  background: color-mix(in srgb, #f4d35e 34%, transparent);
 }
 
 .reader-layout {
@@ -762,7 +963,29 @@ body:has(.narration-player) .reader-layout {
 
   .narration-compact {
     flex-wrap: wrap;
-    min-height: 104px;
+    min-height: 112px;
+    gap: 7px;
+  }
+
+  .narration-option-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+  }
+
+  .narration-option select {
+    max-width: 132px;
+  }
+
+  .narration-setup-content {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+
+  .narration-setup-content > div:first-child {
+    width: 100%;
   }
 
   .narration-summary {
@@ -786,12 +1009,16 @@ body:has(.narration-player) .reader-layout {
   }
 
   body:has(.narration-player) .reader-layout {
-    padding-bottom: 230px;
+    padding-bottom: 160px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .progress-track span {
     transition: none;
+  }
+
+  .narration-spinner {
+    animation: none;
   }
 }

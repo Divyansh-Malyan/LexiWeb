@@ -1,0 +1,100 @@
+#!/usr/bin/env node
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
+const VERSION = '2025';
+const SOURCE_URL = 'https://en-word.net/static/english-wordnet-2025.zip';
+const input = process.argv[2];
+const output = process.argv[3] ?? new URL('../public/dictionary', import.meta.url).pathname;
+if (!input) throw new Error('Usage: node scripts/preprocess-wordnet.mjs <extracted-oewn-directory> [output-directory]');
+
+const files = ['data.noun', 'data.verb', 'data.adj', 'data.adv', 'noun.exc', 'verb.exc', 'adj.exc', 'adv.exc'];
+for (const file of files) await stat(join(input, file));
+
+const normalize = (value) => value.normalize('NFKC').replaceAll('_', ' ').replace(/[’]/g, "'").replace(/\s+/g, ' ').trim().toLocaleLowerCase('en-US');
+const shardKey = (word) => {
+  const key = normalize(word).replace(/[^a-z0-9]/g, '').slice(0, 2);
+  return (key || '__').padEnd(2, '_');
+};
+const posNames = { n: 'noun', v: 'verb', a: 'adjective', s: 'adjective', r: 'adverb' };
+const entries = new Map();
+let synsetCount = 0;
+
+for (const file of files.filter((value) => value.startsWith('data.'))) {
+  const content = await readFile(join(input, file), 'utf8');
+  const records = content.split(/\r?\n/).filter((line) => /^\d{8} /.test(line));
+  if (!records.length) throw new Error(`${file} did not contain WNDB synset records`);
+  for (const line of records) {
+    const separator = line.indexOf(' | ');
+    if (separator < 0) throw new Error(`Malformed gloss in ${file}: ${line.slice(0, 80)}`);
+    const fields = line.slice(0, separator).trim().split(/\s+/);
+    const pos = posNames[fields[2]];
+    const wordCount = Number.parseInt(fields[3], 16);
+    if (!pos || !Number.isFinite(wordCount)) throw new Error(`Malformed synset header in ${file}`);
+    const words = [];
+    for (let index = 0; index < wordCount; index += 1) words.push(fields[4 + index * 2]);
+    const headwords = [...new Set(words.map(normalize).filter(Boolean))];
+    const gloss = line.slice(separator + 3).trim();
+    const examples = [...gloss.matchAll(/"([^"]+)"/g)].map((match) => match[1].trim()).filter(Boolean);
+    const definition = gloss.split(/;\s*"/)[0].trim().replace(/;\s*$/, '');
+    if (!definition) continue;
+    synsetCount += 1;
+    for (const headword of headwords) {
+      const meanings = entries.get(headword) ?? [];
+      meanings.push({
+        p: pos,
+        d: definition,
+        ...(examples.length ? { e: examples.slice(0, 2) } : {}),
+        ...(headwords.length > 1 ? { s: headwords.filter((word) => word !== headword).slice(0, 12) } : {}),
+      });
+      entries.set(headword, meanings);
+    }
+  }
+}
+
+const exceptions = new Map();
+for (const file of files.filter((value) => value.endsWith('.exc'))) {
+  const content = await readFile(join(input, file), 'utf8');
+  for (const line of content.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const [inflected, ...bases] = line.trim().split(/\s+/);
+    if (!inflected || !bases.length) throw new Error(`Malformed exception in ${file}: ${line}`);
+    const key = normalize(inflected);
+    exceptions.set(key, [...new Set([...(exceptions.get(key) ?? []), ...bases.map(normalize)])]);
+  }
+}
+
+const shards = new Map();
+const getShard = (word) => {
+  const key = shardKey(word);
+  let shard = shards.get(key);
+  if (!shard) {
+    shard = { entries: {}, exceptions: {} };
+    shards.set(key, shard);
+  }
+  return shard;
+};
+for (const [word, meanings] of [...entries].sort(([a], [b]) => a.localeCompare(b))) getShard(word).entries[word] = meanings;
+for (const [word, bases] of [...exceptions].sort(([a], [b]) => a.localeCompare(b))) getShard(word).exceptions[word] = bases;
+
+await rm(output, { recursive: true, force: true });
+await mkdir(join(output, 'shards'), { recursive: true });
+let processedBytes = 0;
+const shardNames = [...shards.keys()].sort();
+for (const key of shardNames) {
+  const json = JSON.stringify(shards.get(key));
+  processedBytes += Buffer.byteLength(json);
+  await writeFile(join(output, 'shards', `${key}.json`), json);
+}
+const sourceBytes = (await Promise.all(files.map(async (file) => (await stat(join(input, file))).size))).reduce((sum, size) => sum + size, 0);
+const manifest = {
+  name: 'Open English WordNet', version: VERSION, source: SOURCE_URL,
+  license: 'CC BY 4.0', releaseDate: '2025-12-31', format: 'WNDB',
+  sourceBytes, processedBytes,
+  headwords: entries.size, synsets: synsetCount, exceptions: exceptions.size,
+  shardStrategy: 'first two ASCII alphanumeric characters', shards: shardNames,
+};
+await writeFile(join(output, 'manifest.json'), JSON.stringify(manifest, null, 2));
+await writeFile(join(output, 'ATTRIBUTION.txt'), `Open English WordNet ${VERSION}\nCopyright Open English WordNet contributors\nLicensed under CC BY 4.0: https://creativecommons.org/licenses/by/4.0/\nSource: ${SOURCE_URL}\nGenerated by scripts/preprocess-wordnet.mjs\nSHA-256 metadata manifest: ${createHash('sha256').update(JSON.stringify(manifest)).digest('hex')}\n`);
+console.log(JSON.stringify(manifest, null, 2));

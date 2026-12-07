@@ -30,6 +30,9 @@ export interface SpeechChunk {
   id: string;
   text: string;
   element: HTMLElement | null;
+  passageId: string;
+  mode: 'article' | 'selection';
+  sourceRange?: Range;
   boundary: 'sentence' | 'paragraph' | 'heading' | 'list';
 }
 

@@ -28,12 +28,16 @@ export default function App() {
       <header className="reader-toolbar">
         <span className="reader-brand"><span>L.</span> LexiWeb Narration</span>
         <div className="toolbar-actions">
-          <ReaderNarration article={article} articleTitle="Selected text" autoStart />
+          <ReaderNarration article={article} articleTitle="Selected text" autoStart narrationMode="selection" />
           {sourceUrl && <a href={sourceUrl} target="_blank" rel="noopener noreferrer">Open source</a>}
         </div>
       </header>
       <main className="reader-main selection-narration-main">
-        <article ref={setArticle} className="reader-article"><p>{text}</p></article>
+        <article ref={setArticle} className="reader-article">
+          {text.split(/\n+/).filter((paragraph) => paragraph.trim()).map((paragraph, index) => (
+            <p key={`${index}:${paragraph.slice(0, 24)}`}>{paragraph}</p>
+          ))}
+        </article>
       </main>
     </div>
   );

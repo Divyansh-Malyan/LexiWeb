@@ -8,7 +8,7 @@ export type SettingsTab =
   | 'themes'
   | 'tools';
 
-export type ToolsTab = 'ruler' | 'focus';
+export type ToolsTab = 'ruler' | 'focus' | 'lookup';
 
 const STORAGE_KEY = 'lexiwebPreferences';
 const TAB_KEY = 'lexiwebSettingsTab';
@@ -52,7 +52,8 @@ export async function getSettingsTab(): Promise<SettingsTab> {
 
 export async function getToolsTab(): Promise<ToolsTab> {
   const result = await browser.storage.local.get(TOOLS_TAB_KEY);
-  return result[TOOLS_TAB_KEY] === 'focus' ? 'focus' : 'ruler';
+  const tab = result[TOOLS_TAB_KEY];
+  return tab === 'focus' || tab === 'lookup' ? tab : 'ruler';
 }
 
 export async function saveToolsTab(tab: ToolsTab): Promise<void> {

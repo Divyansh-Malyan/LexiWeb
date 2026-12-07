@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { browser } from 'wxt/browser';
 
-import { KOKORO_VOICES, PLAYBACK_RATES } from '../constants/tts';
+import { DEFAULT_NARRATION_PREFERENCES, KOKORO_VOICES, PLAYBACK_RATES } from '../constants/tts';
 import {
   generateKokoroSpeech,
   getKokoroBackend,
@@ -13,14 +13,22 @@ import {
   cancelTtsModelInstall,
   getTtsModelState,
   installTtsModel,
-  removeTtsModel,
   subscribeTtsModelState,
   DEFAULT_TTS_MODEL_STATE,
 } from '../services/ttsModelManager';
-import { getNarrationPreferences, saveNarrationPreferences } from '../services/ttsStorage';
+import {
+  getNarrationPreferences,
+  saveNarrationPreferences,
+  subscribeNarrationPreferences,
+} from '../services/ttsStorage';
+import {
+  createNarrationRequest,
+  prepareNarrationRequest,
+  type NarrationRequest,
+} from '../services/narrationRequest';
 import {
   collectArticleSpeechChunks,
-  createSelectionChunk,
+  createSelectionSpeechChunks,
 } from '../services/ttsText';
 import type {
   GeneratedSpeech,
@@ -29,16 +37,28 @@ import type {
   SpeechChunk,
   TtsLoadProgress,
 } from '../types/tts';
-import { DEFAULT_NARRATION_PREFERENCES } from '../constants/tts';
 import type { TtsModelState } from '../types/ttsModel';
 
 interface ReaderNarrationProps {
   article: HTMLElement | null;
   articleTitle?: string;
   autoStart?: boolean;
+  narrationMode?: 'article' | 'selection';
+}
+
+interface CapturedNarrationSelection {
+  text: string;
+  range: Range;
+  startContainer: Node;
+  startOffset: number;
+  endContainer: Node;
+  endOffset: number;
+  sourceDocument: Document;
 }
 
 interface CachedAudio {
+  index: number;
+  voice: string;
   url: string;
   duration: number;
   generationMs: number;
@@ -47,6 +67,10 @@ interface CachedAudio {
 
 const TARGET_BUFFER_SECONDS = 30;
 const MAX_BUFFER_SECONDS = 60;
+
+function audioCacheKey(voice: string, index: number): string {
+  return `${voice}:${index}`;
+}
 
 function createWaveUrl(generated: GeneratedSpeech): string {
   const { samples, sampleRate } = generated;
@@ -100,14 +124,13 @@ function addBoundaryPause(
   return { ...generated, samples };
 }
 
-export default function ReaderNarration({ article, articleTitle = 'Current article', autoStart = false }: ReaderNarrationProps) {
+const SELECTION_HIGHLIGHT_NAME = 'lexiweb-narration-selection';
+
+export default function ReaderNarration({ article, articleTitle = 'Current article', autoStart = false, narrationMode = 'article' }: ReaderNarrationProps) {
   const [open, setOpen] = useState(false);
-  const [expanded, setExpanded] = useState(false);
-  const [preferences, setPreferences] = useState<NarrationPreferences>({
-    ...DEFAULT_NARRATION_PREFERENCES,
-  });
+  const [setupVisible, setSetupVisible] = useState(false);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [status, setStatus] = useState<NarrationStatus>('idle');
-  const [statusDetail, setStatusDetail] = useState('Model downloads only when you press play.');
   const [error, setError] = useState('');
   const [chunks, setChunks] = useState<SpeechChunk[]>([]);
   const [currentIndex, setCurrentIndex] = useState(0);
@@ -115,36 +138,89 @@ export default function ReaderNarration({ article, articleTitle = 'Current artic
   const [duration, setDuration] = useState(0);
   const [modelState, setModelState] = useState<TtsModelState>(DEFAULT_TTS_MODEL_STATE);
   const [selectionAvailable, setSelectionAvailable] = useState(false);
+  const [voice, setVoice] = useState(DEFAULT_NARRATION_PREFERENCES.voice);
+  const [playbackRate, setPlaybackRate] = useState(DEFAULT_NARRATION_PREFERENCES.playbackRate);
   const audio = useRef<HTMLAudioElement | null>(null);
-  const cache = useRef(new Map<number, CachedAudio>());
-  const pending = useRef(new Map<number, Promise<CachedAudio>>());
+  const cache = useRef(new Map<string, CachedAudio>());
+  const pending = useRef(new Map<string, Promise<CachedAudio>>());
   const chunksRef = useRef<SpeechChunk[]>([]);
   const indexRef = useRef(0);
-  const preferencesRef = useRef(preferences);
+  const preferencesRef = useRef<NarrationPreferences>({ ...DEFAULT_NARRATION_PREFERENCES });
   const generationToken = useRef(0);
-  const previewUrl = useRef<string | null>(null);
+  const playbackIntent = useRef(false);
+  const localPreferenceWrites = useRef(0);
+  const desiredVoice = useRef(DEFAULT_NARRATION_PREFERENCES.voice);
+  const desiredPlaybackRate = useRef(DEFAULT_NARRATION_PREFERENCES.playbackRate);
   const autoStarted = useRef(false);
   const playerId = useRef(crypto.randomUUID());
   const narrationChannel = useRef<BroadcastChannel | null>(null);
   const sessionStartedAt = useRef(0);
   const firstAudibleAt = useRef(0);
   const generationLatencies = useRef<number[]>([]);
-  const [underruns, setUnderruns] = useState(0);
-  const [, setBufferRevision] = useState(0);
+  const underruns = useRef(0);
   const playbackDetail = useRef('');
+  const requestRevision = useRef(0);
+  const pendingNarration = useRef<NarrationRequest | null>(null);
+  const lastNarration = useRef<NarrationRequest | null>(null);
+  const activeNarration = useRef<NarrationRequest | null>(null);
+  const capturedSelection = useRef<CapturedNarrationSelection | null>(null);
+
+  function getHighlightRegistry() {
+    return (CSS as typeof CSS & {
+      highlights?: { set(name: string, highlight: unknown): void; delete(name: string): boolean };
+    }).highlights;
+  }
+
+  function clearNarrationHighlight() {
+    article?.querySelectorAll('.narration-active').forEach((value) => value.classList.remove('narration-active'));
+    getHighlightRegistry()?.delete(SELECTION_HIGHLIGHT_NAME);
+  }
+
+  function setSelectionHighlight(range: Range) {
+    const HighlightConstructor = (globalThis as typeof globalThis & {
+      Highlight?: new (...ranges: Range[]) => unknown;
+    }).Highlight;
+    const registry = getHighlightRegistry();
+    if (HighlightConstructor && registry) registry.set(SELECTION_HIGHLIGHT_NAME, new HighlightConstructor(range.cloneRange()));
+  }
 
   useEffect(() => {
     void getNarrationPreferences().then((saved) => {
       preferencesRef.current = saved;
-      setPreferences(saved);
+      desiredVoice.current = saved.voice;
+      desiredPlaybackRate.current = saved.playbackRate;
+      setVoice(saved.voice);
+      setPlaybackRate(saved.playbackRate);
     });
     void getTtsModelState().then(setModelState).catch(() => {});
-    return subscribeTtsModelState(setModelState);
+    const unsubscribeModel = subscribeTtsModelState(setModelState);
+    const unsubscribePreferences = subscribeNarrationPreferences((saved) => {
+      const ignoreStaleLocalVoice = localPreferenceWrites.current > 0 && saved.voice !== desiredVoice.current;
+      const ignoreStaleLocalSpeed = localPreferenceWrites.current > 0 && saved.playbackRate !== desiredPlaybackRate.current;
+      if (!ignoreStaleLocalVoice && saved.voice !== preferencesRef.current.voice) {
+        applyVoicePreference(saved.voice, false);
+      }
+      if (!ignoreStaleLocalSpeed && saved.playbackRate !== preferencesRef.current.playbackRate) {
+        applySpeedPreference(saved.playbackRate, false);
+      }
+      preferencesRef.current = {
+        ...saved,
+        voice: preferencesRef.current.voice,
+        playbackRate: preferencesRef.current.playbackRate,
+      };
+    });
+    return () => {
+      unsubscribeModel();
+      unsubscribePreferences();
+    };
   }, []);
 
   useEffect(() => {
     const handleMessage = (message: unknown) => {
       if (message && typeof message === 'object' && 'type' in message && message.type === 'LEXIWEB_NARRATION_STOP_ALL') {
+        requestRevision.current += 1;
+        pendingNarration.current = null;
+        setSetupVisible(false);
         stop();
         clearGeneratedAudio();
       }
@@ -183,19 +259,41 @@ export default function ReaderNarration({ article, articleTitle = 'Current artic
       setDuration(Number.isFinite(element.duration) ? element.duration : 0);
     };
     const handleEnded = () => {
+      if (!chunksRef.current.length) return;
       const nextIndex = indexRef.current + 1;
-      if (nextIndex < chunksRef.current.length && !cache.current.has(nextIndex)) {
-        setUnderruns((value) => value + 1);
+      if (
+        nextIndex < chunksRef.current.length
+        && !cache.current.has(audioCacheKey(preferencesRef.current.voice, nextIndex))
+      ) {
+        underruns.current += 1;
+        console.debug('[LexiWeb narration] buffer underrun', {
+          chunk: nextIndex + 1,
+          underruns: underruns.current,
+        });
       }
       void playIndex(nextIndex);
     };
     const handlePlaying = () => {
+      if (!chunksRef.current.length) {
+        element.pause();
+        return;
+      }
       if (firstAudibleAt.current === 0) firstAudibleAt.current = performance.now();
       highlight(indexRef.current);
       setStatus('playing');
-      setStatusDetail(playbackDetail.current);
+      setAutoplayBlocked(false);
+      setError('');
+      console.debug('[LexiWeb narration] playback', {
+        chunk: indexRef.current + 1,
+        chunks: chunksRef.current.length,
+        detail: playbackDetail.current,
+        firstAudibleMs: firstAudibleAt.current - sessionStartedAt.current,
+        model: getKokoroMetrics(),
+        underruns: underruns.current,
+      });
     };
     const handleError = () => {
+      if (!chunksRef.current.length) return;
       setError('The generated audio could not be played.');
       setStatus('error');
     };
@@ -215,43 +313,79 @@ export default function ReaderNarration({ article, articleTitle = 'Current artic
       element.removeEventListener('playing', handlePlaying);
       element.removeEventListener('error', handleError);
       for (const value of cache.current.values()) URL.revokeObjectURL(value.url);
-      if (previewUrl.current) URL.revokeObjectURL(previewUrl.current);
       cache.current.clear();
       generationToken.current += 1;
-      article?.querySelectorAll('.narration-active').forEach((value) => value.classList.remove('narration-active'));
+      clearNarrationHighlight();
     };
   }, [article]);
 
   useEffect(() => {
-    if (!article || !autoStart || autoStarted.current || !article.innerText.trim()) return;
+    if (
+      !article
+      || !autoStart
+      || autoStarted.current
+      || !article.innerText.trim()
+    ) return;
     autoStarted.current = true;
-    start();
+    requestDefaultNarration();
   }, [article, autoStart]);
+
+  useEffect(() => {
+    if (['INSTALLED', 'READY'].includes(modelState.lifecycle)) {
+      const request = pendingNarration.current;
+      if (request) fulfillNarrationRequest(request);
+      else setSetupVisible(false);
+      return;
+    }
+    if (
+      modelState.lifecycle === 'NOT_INSTALLED'
+      && /cancelled|removed/i.test(modelState.stage)
+      && pendingNarration.current
+    ) {
+      requestRevision.current += 1;
+      pendingNarration.current = null;
+      setError(modelState.stage);
+    }
+  }, [modelState.lifecycle, modelState.stage]);
+
+  useEffect(() => () => {
+    requestRevision.current += 1;
+    pendingNarration.current = null;
+  }, []);
 
   useEffect(() => {
     const handleSelection = () => {
       const selection = window.getSelection();
-      setSelectionAvailable(Boolean(selection && article?.contains(selection.anchorNode) && selection.toString().trim().length > 1));
+      if (!selection || selection.rangeCount === 0 || selection.isCollapsed || !article) {
+        setSelectionAvailable(false);
+        return;
+      }
+      const range = selection.getRangeAt(0);
+      const text = selection.toString();
+      const insideArticle = article.contains(range.startContainer) && article.contains(range.endContainer);
+      if (!insideArticle || text.trim().length < 1) {
+        setSelectionAvailable(false);
+        return;
+      }
+      const clonedRange = range.cloneRange();
+      capturedSelection.current = {
+        text,
+        range: clonedRange,
+        startContainer: clonedRange.startContainer,
+        startOffset: clonedRange.startOffset,
+        endContainer: clonedRange.endContainer,
+        endOffset: clonedRange.endOffset,
+        sourceDocument: clonedRange.startContainer.ownerDocument ?? document,
+      };
+      setSelectionAvailable(true);
     };
     document.addEventListener('selectionchange', handleSelection);
     return () => document.removeEventListener('selectionchange', handleSelection);
   }, [article]);
 
-  function updatePreferences(updated: NarrationPreferences) {
-    preferencesRef.current = updated;
-    setPreferences(updated);
-    if (audio.current) {
-      audio.current.playbackRate = updated.playbackRate;
-      audio.current.preservesPitch = true;
-      audio.current.volume = updated.volume;
-    }
-    void saveNarrationPreferences(updated);
-  }
-
   function reportProgress(progress: TtsLoadProgress) {
     setStatus(progress.status === 'progress' ? 'downloading' : 'initializing');
-    const amount = typeof progress.progress === 'number' ? ` ${progress.progress.toFixed(1)}%` : '';
-    setStatusDetail(`${progress.status}${amount}${progress.file ? ` · ${progress.file}` : ''}`);
+    console.debug('[LexiWeb narration] model progress', progress);
   }
 
   function clearGeneratedAudio() {
@@ -264,8 +398,9 @@ export default function ReaderNarration({ article, articleTitle = 'Current artic
 
   function bufferedPlaybackSeconds(fromIndex = indexRef.current): number {
     let seconds = 0;
+    const activeVoice = preferencesRef.current.voice;
     for (let index = fromIndex; index < chunksRef.current.length; index += 1) {
-      const value = cache.current.get(index);
+      const value = cache.current.get(audioCacheKey(activeVoice, index));
       if (!value) break;
       seconds += value.duration / preferencesRef.current.playbackRate;
     }
@@ -273,48 +408,79 @@ export default function ReaderNarration({ article, articleTitle = 'Current artic
   }
 
   function trimAudioCache(current: number) {
-    for (const [index, value] of cache.current) {
-      if (index < current - 1) {
+    for (const [key, value] of cache.current) {
+      if (value.index < current - 1) {
         URL.revokeObjectURL(value.url);
-        cache.current.delete(index);
+        cache.current.delete(key);
       }
     }
-    let generatedSeconds = [...cache.current.values()].reduce((sum, value) => sum + value.duration, 0);
-    for (const index of [...cache.current.keys()].sort((a, b) => b - a)) {
-      if (generatedSeconds <= MAX_BUFFER_SECONDS || index <= current + 1) break;
-      const value = cache.current.get(index);
-      if (!value) continue;
-      generatedSeconds -= value.duration;
+    let generatedSeconds = [...cache.current.values()].reduce(
+      (sum, value) => sum + value.duration / preferencesRef.current.playbackRate,
+      0
+    );
+    for (const [key, value] of [...cache.current.entries()].sort((a, b) => b[1].index - a[1].index)) {
+      if (generatedSeconds <= MAX_BUFFER_SECONDS || value.index <= current + 1) break;
+      generatedSeconds -= value.duration / preferencesRef.current.playbackRate;
       URL.revokeObjectURL(value.url);
-      cache.current.delete(index);
+      cache.current.delete(key);
     }
   }
 
   async function ensureAudio(index: number, token: number): Promise<CachedAudio> {
-    const existing = cache.current.get(index);
+    const requestedVoice = preferencesRef.current.voice;
+    const key = audioCacheKey(requestedVoice, index);
+    const existing = cache.current.get(key);
     if (existing) return existing;
-    const existingPending = pending.current.get(index);
+    const existingPending = pending.current.get(key);
     if (existingPending) return existingPending;
     const chunk = chunksRef.current[index];
     if (!chunk) throw new Error('Narration passage is unavailable.');
-    const promise = generateKokoroSpeech(chunk.text, preferencesRef.current.voice, reportProgress)
+    const activeRequest = activeNarration.current;
+    console.debug('[LexiWeb narration request]', {
+      stage: 'synthesis',
+      requestId: activeRequest?.id ?? 'unknown',
+      mode: activeRequest?.mode ?? chunk.mode,
+      sourceTextLength: activeRequest?.sourceTextLength ?? chunk.text.length,
+      queueSize: chunksRef.current.length,
+      firstSynthesisInput: chunk.text,
+      chunkIndex: index,
+    });
+    const promise = generateKokoroSpeech(
+      chunk.text,
+      requestedVoice,
+      reportProgress,
+      () => token === generationToken.current && requestedVoice === preferencesRef.current.voice
+    )
       .then((generated) => {
-        if (token !== generationToken.current) throw new Error('Narration changed.');
+        if (token !== generationToken.current || requestedVoice !== preferencesRef.current.voice) {
+          throw new DOMException('Stale narration generation', 'AbortError');
+        }
         const prepared = addBoundaryPause(generated, chunk, preferencesRef.current);
         const value = {
+          index,
+          voice: requestedVoice,
           url: createWaveUrl(prepared),
           duration: prepared.samples.length / prepared.sampleRate,
           generationMs: generated.generationMs,
           bytes: prepared.samples.byteLength,
         };
         generationLatencies.current.push(generated.generationMs);
-        cache.current.set(index, value);
+        cache.current.set(key, value);
         trimAudioCache(indexRef.current);
-        setBufferRevision((revision) => revision + 1);
+        console.debug('[LexiWeb narration] generated', {
+          chunk: index + 1,
+          voice: requestedVoice,
+          generationMs: generated.generationMs,
+          audioSeconds: value.duration,
+          bufferedSeconds: bufferedPlaybackSeconds(),
+          cacheBytes: [...cache.current.values()].reduce((sum, item) => sum + item.bytes, 0),
+        });
         return value;
       })
-      .finally(() => pending.current.delete(index));
-    pending.current.set(index, promise);
+      .finally(() => {
+        if (pending.current.get(key) === promise) pending.current.delete(key);
+      });
+    pending.current.set(key, promise);
     return promise;
   }
 
@@ -331,18 +497,23 @@ export default function ReaderNarration({ article, articleTitle = 'Current artic
   }
 
   function highlight(index: number) {
-    article?.querySelectorAll('.narration-active').forEach((value) => value.classList.remove('narration-active'));
-    const element = chunksRef.current[index]?.element;
-    if (!element || !preferencesRef.current.highlightEnabled) return;
-    element.classList.add('narration-active');
+    clearNarrationHighlight();
+    const chunk = chunksRef.current[index];
+    if (!chunk || !preferencesRef.current.highlightEnabled) return;
+    const selectionRect = chunk.sourceRange?.getBoundingClientRect();
+    if (chunk.mode === 'selection' && chunk.sourceRange) setSelectionHighlight(chunk.sourceRange);
+    const element = chunk.element;
+    if (element) element.classList.add('narration-active');
+    const rect = selectionRect ?? element?.getBoundingClientRect();
+    if (!rect) return;
     if (preferencesRef.current.autoScrollEnabled) {
       const toolbar = document.querySelector<HTMLElement>('.reader-toolbar');
       const player = document.querySelector<HTMLElement>('.narration-player');
       const topInset = (toolbar?.getBoundingClientRect().height ?? 0) + 20;
       const bottomInset = (player?.getBoundingClientRect().height ?? 0) + 20;
       const availableHeight = Math.max(0, window.innerHeight - topInset - bottomInset);
-      const target = window.scrollY + element.getBoundingClientRect().top
-        - topInset - Math.max(0, (availableHeight - element.offsetHeight) / 2);
+      const target = window.scrollY + rect.top
+        - topInset - Math.max(0, (availableHeight - rect.height) / 2);
       window.scrollTo({
         top: Math.max(0, target),
         behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
@@ -352,15 +523,16 @@ export default function ReaderNarration({ article, articleTitle = 'Current artic
 
   async function playIndex(index: number) {
     if (index < 0 || index >= chunksRef.current.length) {
+      playbackIntent.current = false;
       setStatus('completed');
-      setStatusDetail('Narration complete.');
+      clearNarrationHighlight();
       return;
     }
     const token = generationToken.current;
     indexRef.current = index;
     setCurrentIndex(index);
     setError('');
-    setStatus(cache.current.has(index) ? 'buffering' : 'generating');
+    setStatus(cache.current.has(audioCacheKey(preferencesRef.current.voice, index)) ? 'buffering' : 'generating');
     if (preferencesRef.current.provider === 'system') {
       const localVoice = speechSynthesis.getVoices().find((voice) => voice.localService && /^en(?:-|_)/i.test(voice.lang));
       if (!localVoice) {
@@ -377,7 +549,7 @@ export default function ReaderNarration({ article, articleTitle = 'Current artic
         if (token !== generationToken.current) return;
         highlight(index);
         setStatus('playing');
-        setStatusDetail(`System narration · ${localVoice.name} · local voice`);
+        console.debug('[LexiWeb narration] system playback', { voice: localVoice.name, chunk: index + 1 });
       };
       utterance.onend = () => {
         if (token === generationToken.current) void playIndex(index + 1);
@@ -393,17 +565,22 @@ export default function ReaderNarration({ article, articleTitle = 'Current artic
       const generated = await ensureAudio(index, token);
       if (token !== generationToken.current || !audio.current) return;
       audio.current.src = generated.url;
+      audio.current.dataset.voice = generated.voice;
       audio.current.load();
       audio.current.playbackRate = preferencesRef.current.playbackRate;
       audio.current.preservesPitch = true;
       audio.current.volume = preferencesRef.current.volume;
       const rtf = generated.duration > 0 ? generated.generationMs / 1000 / generated.duration : 0;
       playbackDetail.current = `${getKokoroBackend() ?? 'Kokoro'} · ${generated.duration.toFixed(1)}s audio · RTF ${rtf.toFixed(2)}`;
-      void audio.current.play().catch((playbackError: unknown) => {
-        if (token !== generationToken.current) return;
-        setError(playbackError instanceof Error ? playbackError.message : 'Generated audio could not start.');
-        setStatus('error');
-      });
+      void audio.current.play()
+        .then(() => setAutoplayBlocked(false))
+        .catch(() => {
+          if (token !== generationToken.current) return;
+          playbackIntent.current = false;
+          setAutoplayBlocked(true);
+          setError('Your browser blocked automatic playback. Choose Resume narration.');
+          setStatus('paused');
+        });
       void fillBuffer(index + 1, token).catch(() => {});
     } catch (caught) {
       if (token !== generationToken.current) return;
@@ -412,238 +589,446 @@ export default function ReaderNarration({ article, articleTitle = 'Current artic
     }
   }
 
-  function start(chunksToRead?: SpeechChunk[]) {
-    if (!article) return;
-    if (!['INSTALLED', 'READY'].includes(modelState.lifecycle)) {
-      setOpen(true);
-      setExpanded(true);
-      setError('Install AI narration before starting Kokoro playback.');
-      return;
-    }
-    const nextChunks = chunksToRead ?? collectArticleSpeechChunks(article, preferencesRef.current);
-    if (nextChunks.length === 0) {
-      setError('No readable article passages were found.');
-      return;
-    }
+  function beginPlayback(nextChunks: readonly SpeechChunk[], startIndex: number) {
     narrationChannel.current?.postMessage({ playerId: playerId.current });
     audio.current?.pause();
     clearGeneratedAudio();
-    chunksRef.current = nextChunks;
-    setChunks(nextChunks);
-    indexRef.current = 0;
-    setCurrentIndex(0);
+    const activeChunks = [...nextChunks];
+    chunksRef.current = activeChunks;
+    setChunks(activeChunks);
+    const safeStartIndex = Math.max(0, Math.min(startIndex, nextChunks.length - 1));
+    indexRef.current = safeStartIndex;
+    setCurrentIndex(safeStartIndex);
     sessionStartedAt.current = performance.now();
     firstAudibleAt.current = 0;
-    setUnderruns(0);
+    underruns.current = 0;
+    playbackIntent.current = true;
+    setAutoplayBlocked(false);
+    setSetupVisible(false);
     setOpen(true);
-    void playIndex(0);
+    void playIndex(safeStartIndex);
+  }
+
+  function fulfillNarrationRequest(request: NarrationRequest) {
+    if (pendingNarration.current?.id !== request.id) return;
+    pendingNarration.current = null;
+    activeNarration.current = request;
+    console.debug('[LexiWeb narration request]', {
+      stage: 'model-ready',
+      requestId: request.id,
+      mode: request.mode,
+      sourceTextLength: request.sourceTextLength,
+      queueSize: request.queue.length,
+      firstSynthesisInput: request.queue[0]?.text ?? '',
+    });
+    beginPlayback(request.queue, request.startIndex);
+  }
+
+  function createArticleRequest(): NarrationRequest | null {
+    if (!article) return null;
+    const queue = collectArticleSpeechChunks(article, preferencesRef.current);
+    if (!queue.length) {
+      setError('No readable article passages were found.');
+      return null;
+    }
+    return createNarrationRequest({
+      id: crypto.randomUUID(),
+      mode: 'article',
+      source: article,
+      sourceTextLength: article.innerText.length,
+      queue,
+      startIndex: 0,
+    });
+  }
+
+  function createCapturedSelectionRequest(): NarrationRequest | null {
+    const captured = capturedSelection.current;
+    if (!captured || captured.sourceDocument !== document || !captured.text.trim()) {
+      setError('The selected text is no longer available. Select text and choose Read selection again.');
+      return null;
+    }
+    const queue = createSelectionSpeechChunks(captured.text, captured.range, preferencesRef.current);
+    if (!queue.length) {
+      setError('The selected text does not contain any narratable content.');
+      return null;
+    }
+    return createNarrationRequest({
+      id: crypto.randomUUID(),
+      mode: 'selection',
+      source: {
+        text: captured.text,
+        range: captured.range.cloneRange(),
+        startContainer: captured.startContainer,
+        startOffset: captured.startOffset,
+        endContainer: captured.endContainer,
+        endOffset: captured.endOffset,
+        document: captured.sourceDocument,
+      },
+      sourceTextLength: captured.text.length,
+      queue,
+      startIndex: 0,
+    });
+  }
+
+  function createDedicatedSelectionRequest(): NarrationRequest | null {
+    if (!article || !article.innerText.trim()) {
+      setError('The selected text is unavailable.');
+      return null;
+    }
+    const range = document.createRange();
+    range.selectNodeContents(article);
+    const text = article.innerText;
+    const queue = createSelectionSpeechChunks(text, range, preferencesRef.current);
+    return createNarrationRequest({
+      id: crypto.randomUUID(),
+      mode: 'selection',
+      source: {
+        text,
+        range: range.cloneRange(),
+        startContainer: range.startContainer,
+        startOffset: range.startOffset,
+        endContainer: range.endContainer,
+        endOffset: range.endOffset,
+        document,
+      },
+      sourceTextLength: text.length,
+      queue,
+      startIndex: 0,
+    });
+  }
+
+  function requestDefaultNarration() {
+    const request = narrationMode === 'selection' ? createDedicatedSelectionRequest() : createArticleRequest();
+    if (request) void requestNarration(request);
+  }
+
+  async function requestNarration(request: NarrationRequest) {
+    if (!request.queue.length) {
+      setError(request.mode === 'selection'
+        ? 'The selected text does not contain any narratable content.'
+        : 'No readable article passages were found.');
+      return;
+    }
+    requestRevision.current += 1;
+    pendingNarration.current = request;
+    lastNarration.current = request;
+    console.debug('[LexiWeb narration request]', {
+      stage: 'captured',
+      requestId: request.id,
+      mode: request.mode,
+      sourceTextLength: request.sourceTextLength,
+      queueSize: request.queue.length,
+      firstSynthesisInput: request.queue[0]?.text ?? '',
+    });
+    playbackIntent.current = false;
+    generationToken.current += 1;
+    pending.current.clear();
+    audio.current?.pause();
+    speechSynthesis.cancel();
+    setOpen(false);
+    setAutoplayBlocked(false);
+    setError('');
+
+    try {
+      const prepared = await prepareNarrationRequest(request, getTtsModelState);
+      const actualState = prepared.model;
+      if (pendingNarration.current?.id !== request.id) return;
+      setModelState(actualState);
+      if (['INSTALLED', 'READY'].includes(actualState.lifecycle)) {
+        fulfillNarrationRequest(request);
+        return;
+      }
+      setSetupVisible(true);
+      if (['CHECKING', 'DOWNLOADING', 'VERIFYING', 'INITIALIZING'].includes(actualState.lifecycle)) return;
+      const installing = await installTtsModel();
+      if (pendingNarration.current?.id === request.id) setModelState(installing);
+    } catch (caught) {
+      if (pendingNarration.current?.id !== request.id) return;
+      setSetupVisible(true);
+      setError(caught instanceof Error ? caught.message : 'AI narration setup could not start.');
+    }
   }
 
   function readSelection() {
-    const selection = window.getSelection();
-    if (!selection) return;
-    const chunk = createSelectionChunk(selection, preferencesRef.current);
-    if (chunk) start([chunk]);
+    const request = createCapturedSelectionRequest();
+    if (request) void requestNarration(request);
+  }
+
+  async function cancelSetup() {
+    requestRevision.current += 1;
+    pendingNarration.current = null;
+    setError('Narration setup was cancelled.');
+    setModelState(await cancelTtsModelInstall());
+  }
+
+  function retrySetup() {
+    const previous = lastNarration.current;
+    if (previous) void requestNarration(previous);
+    else void installTtsModel().then(setModelState);
   }
 
   function togglePlayback() {
     if (preferencesRef.current.provider === 'system') {
       if (speechSynthesis.paused) {
+        playbackIntent.current = true;
         speechSynthesis.resume();
         setStatus('playing');
       } else if (speechSynthesis.speaking) {
+        playbackIntent.current = false;
         speechSynthesis.pause();
         setStatus('paused');
       } else {
-        start();
+        const previous = lastNarration.current;
+        if (previous) void requestNarration(previous);
+        else requestDefaultNarration();
       }
       return;
     }
     const element = audio.current;
     if (!element || chunksRef.current.length === 0) {
-      start();
+      const previous = lastNarration.current;
+      if (previous) void requestNarration(previous);
+      else requestDefaultNarration();
+      return;
+    }
+    if (!element.getAttribute('src') || element.dataset.voice !== preferencesRef.current.voice) {
+      playbackIntent.current = true;
+      void playIndex(indexRef.current);
       return;
     }
     if (element.paused) {
-      void element.play().then(() => setStatus('playing'));
+      playbackIntent.current = true;
+      void element.play()
+        .then(() => { setAutoplayBlocked(false); setError(''); setStatus('playing'); })
+        .catch(() => { setAutoplayBlocked(true); setError('Playback is still blocked. Choose Resume narration again.'); });
     } else {
+      playbackIntent.current = false;
       element.pause();
       setStatus('paused');
     }
   }
 
   function stop() {
+    playbackIntent.current = false;
     generationToken.current += 1;
     audio.current?.pause();
     speechSynthesis.cancel();
     if (audio.current) audio.current.currentTime = 0;
     setStatus('stopped');
     setElapsed(0);
-    article?.querySelectorAll('.narration-active').forEach((value) => value.classList.remove('narration-active'));
+    clearNarrationHighlight();
   }
 
-  function closePlayer() {
-    stop();
-    setExpanded(false);
+  function closeNarration() {
+    requestRevision.current += 1;
+    pendingNarration.current = null;
+    lastNarration.current = null;
+    activeNarration.current = null;
+    playbackIntent.current = false;
+    audio.current?.pause();
+    speechSynthesis.cancel();
+    if (audio.current) {
+      audio.current.removeAttribute('src');
+      delete audio.current.dataset.voice;
+      audio.current.load();
+    }
+    clearGeneratedAudio();
+    chunksRef.current = [];
+    indexRef.current = 0;
+    setChunks([]);
+    setCurrentIndex(0);
+    setElapsed(0);
+    setDuration(0);
+    setAutoplayBlocked(false);
+    setSetupVisible(false);
+    setError('');
+    setStatus('idle');
     setOpen(false);
+    clearNarrationHighlight();
+    window.scrollTo(window.scrollX, window.scrollY);
   }
 
-  async function previewVoice() {
-    if (!['INSTALLED', 'READY'].includes(modelState.lifecycle)) {
-      setError('Install AI narration before previewing a voice.');
+  function applyVoicePreference(nextVoice: string, persist = true) {
+    const supportedVoice = KOKORO_VOICES.some(([id]) => id === nextVoice) ? nextVoice : 'af_heart';
+    if (supportedVoice === preferencesRef.current.voice) {
+      setVoice(supportedVoice);
       return;
     }
-    narrationChannel.current?.postMessage({ playerId: playerId.current });
-    stop();
-    setError('');
-    setStatus('generating');
-    try {
-      const generated = await generateKokoroSpeech(
-        'Welcome to LexiWeb. This is your local neural narrator.',
-        preferencesRef.current.voice,
-        reportProgress
-      );
-      if (previewUrl.current) URL.revokeObjectURL(previewUrl.current);
-      previewUrl.current = createWaveUrl(generated);
-      if (!audio.current) return;
-      audio.current.src = previewUrl.current;
-      audio.current.playbackRate = preferencesRef.current.playbackRate;
-      audio.current.volume = preferencesRef.current.volume;
-      await audio.current.play();
-      setStatus('playing');
-      setStatusDetail(`Voice preview · ${getKokoroBackend() ?? 'Kokoro'}`);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Voice preview failed.');
-      setStatus('error');
+    const shouldResume = playbackIntent.current;
+    generationToken.current += 1;
+    pending.current.clear();
+    audio.current?.pause();
+    speechSynthesis.cancel();
+    if (audio.current) {
+      audio.current.removeAttribute('src');
+      delete audio.current.dataset.voice;
+      audio.current.load();
+    }
+    for (const value of cache.current.values()) URL.revokeObjectURL(value.url);
+    cache.current.clear();
+    const updated = { ...preferencesRef.current, voice: supportedVoice };
+    preferencesRef.current = updated;
+    desiredVoice.current = supportedVoice;
+    setVoice(supportedVoice);
+    setElapsed(0);
+    setDuration(0);
+    if (persist) {
+      localPreferenceWrites.current += 1;
+      void saveNarrationPreferences(updated).finally(() => { localPreferenceWrites.current -= 1; });
+    }
+    console.debug('[LexiWeb narration] voice changed', {
+      voice: supportedVoice,
+      chunk: indexRef.current + 1,
+      resume: shouldResume,
+      generation: generationToken.current,
+    });
+    if (!chunksRef.current.length) return;
+    if (shouldResume) {
+      playbackIntent.current = true;
+      void playIndex(indexRef.current);
+    } else {
+      playbackIntent.current = false;
+      setStatus('paused');
+      highlight(indexRef.current);
     }
   }
 
-  async function handleRemoveModel() {
-    if (!window.confirm('Remove the downloaded Kokoro model and both narrator voices?')) return;
-    stop();
-    clearGeneratedAudio();
-    await releaseKokoro();
-    setModelState(await removeTtsModel());
-    setStatus('idle');
-    setStatusDetail('AI narration model removed.');
+  function applySpeedPreference(nextRate: number, persist = true) {
+    const supportedRate = PLAYBACK_RATES.includes(nextRate as typeof PLAYBACK_RATES[number]) ? nextRate : 1;
+    const updated = { ...preferencesRef.current, playbackRate: supportedRate };
+    preferencesRef.current = updated;
+    desiredPlaybackRate.current = supportedRate;
+    setPlaybackRate(supportedRate);
+    if (audio.current) {
+      audio.current.playbackRate = supportedRate;
+      audio.current.preservesPitch = true;
+    }
+    trimAudioCache(indexRef.current);
+    if (persist) {
+      localPreferenceWrites.current += 1;
+      void saveNarrationPreferences(updated).finally(() => { localPreferenceWrites.current -= 1; });
+    }
+    const token = generationToken.current;
+    if (playbackIntent.current) void fillBuffer(indexRef.current + 1, token).catch(() => {});
   }
 
-  function resetNarrationTuning() {
-    stop();
-    clearGeneratedAudio();
-    updatePreferences({
-      ...preferencesRef.current,
-      sentencePauseMs: DEFAULT_NARRATION_PREFERENCES.sentencePauseMs,
-      paragraphPauseMs: DEFAULT_NARRATION_PREFERENCES.paragraphPauseMs,
-      headingPauseMs: DEFAULT_NARRATION_PREFERENCES.headingPauseMs,
-      smartAbbreviations: DEFAULT_NARRATION_PREFERENCES.smartAbbreviations,
-      skipCitations: DEFAULT_NARRATION_PREFERENCES.skipCitations,
-    });
-  }
-
-  function updateNarrationTuning(updated: NarrationPreferences) {
-    stop();
-    clearGeneratedAudio();
-    updatePreferences(updated);
-  }
-
-  const selectedVoice = KOKORO_VOICES.find((voice) => voice[0] === preferences.voice);
-  const passageProgress = chunks.length > 0 ? currentIndex / chunks.length : 0;
-  const audioProgress = duration > 0 ? Math.min(1, elapsed / duration) / chunks.length : 0;
-  const progress = Math.min(100, (passageProgress + audioProgress) * 100);
+  const paragraphStarts = chunks.reduce<number[]>((starts, chunk, index) => {
+    if (index === 0 || chunk.passageId !== chunks[index - 1]?.passageId) starts.push(index);
+    return starts;
+  }, []);
+  const currentParagraph = Math.max(0, paragraphStarts.findIndex((start, index) => (
+    currentIndex >= start && currentIndex < (paragraphStarts[index + 1] ?? chunks.length)
+  )));
+  const paragraphStart = paragraphStarts[currentParagraph] ?? 0;
+  const paragraphEnd = paragraphStarts[currentParagraph + 1] ?? chunks.length;
+  const paragraphChunkProgress = paragraphEnd > paragraphStart
+    ? (currentIndex - paragraphStart + (duration > 0 ? Math.min(1, elapsed / duration) : 0)) / (paragraphEnd - paragraphStart)
+    : 0;
+  const progress = paragraphStarts.length
+    ? Math.min(100, ((currentParagraph + paragraphChunkProgress) / paragraphStarts.length) * 100)
+    : 0;
   const needsStart = chunks.length === 0 || ['idle', 'stopped', 'completed', 'error'].includes(status);
-  const providerLabel = preferences.provider === 'kokoro'
-    ? `Kokoro neural · ${getKokoroBackend() ?? 'not initialized'}`
-    : 'Local system voice';
   const toolbarLabel: Record<TtsModelState['lifecycle'], string> = {
-    NOT_INSTALLED: 'Enable AI narration',
+    NOT_INSTALLED: 'Listen',
     CHECKING: 'Checking compatibility…',
     DOWNLOADING: `Setting up… ${modelState.percent === null ? '' : `${modelState.percent.toFixed(0)}%`}`.trim(),
     VERIFYING: 'Verifying model…',
     INSTALLED: 'Listen',
     INITIALIZING: 'Preparing narrator…',
     READY: 'Listen',
-    ERROR: 'Retry setup',
+    ERROR: 'Listen',
     REMOVING: 'Removing model…',
   };
-  const kokoroMetrics = getKokoroMetrics();
-  const averageGenerationMs = generationLatencies.current.length
-    ? generationLatencies.current.reduce((sum, value) => sum + value, 0) / generationLatencies.current.length
-    : 0;
-  const audioMemoryBytes = [...cache.current.values()].reduce((sum, value) => sum + value.bytes, 0);
+  function navigateParagraph(offset: -1 | 1) {
+    if (!chunksRef.current.length) return;
+    const targetParagraph = Math.max(0, Math.min(paragraphStarts.length - 1, currentParagraph + offset));
+    if (targetParagraph === currentParagraph) return;
+    generationToken.current += 1;
+    pending.current.clear();
+    audio.current?.pause();
+    speechSynthesis.cancel();
+    const targetIndex = paragraphStarts[targetParagraph] ?? 0;
+    indexRef.current = targetIndex;
+    setCurrentIndex(targetIndex);
+    setElapsed(0);
+    setDuration(0);
+    if (playbackIntent.current) void playIndex(targetIndex);
+    else {
+      setStatus('paused');
+      highlight(targetIndex);
+    }
+  }
+
+  const preparing = ['downloading', 'initializing', 'generating', 'buffering'].includes(status);
+  const playLabel = autoplayBlocked ? 'Resume narration' : status === 'playing' ? 'Pause narration' : 'Play narration';
+  const setupRunning = ['CHECKING', 'DOWNLOADING', 'VERIFYING', 'INITIALIZING'].includes(modelState.lifecycle);
 
   return (
     <>
-      <button type="button" onClick={() => { setOpen(true); if (!['INSTALLED', 'READY'].includes(modelState.lifecycle)) setExpanded(true); }}>
+      <button type="button" onClick={requestDefaultNarration}>
         {toolbarLabel[modelState.lifecycle]}
       </button>
-      {selectionAvailable && <button type="button" onClick={readSelection}>Read selection</button>}
-      {open && createPortal((
-        <section className={`narration-player${expanded ? ' expanded' : ''}`} aria-label="Neural narration player">
-          {expanded && <div className="narration-settings" aria-label="Narration settings">
-            <div className="narration-settings-header">
-              <div><strong>Audio settings</strong><span>{providerLabel}</span></div>
-              <button type="button" onClick={() => setExpanded(false)} aria-label="Collapse audio settings">⌄</button>
+      {selectionAvailable && <button type="button" onPointerDown={(event) => event.preventDefault()} onClick={readSelection}>Read selection</button>}
+      {setupVisible && createPortal((
+        <section className="narration-player narration-setup" aria-label="AI narration setup">
+          <div className="narration-setup-content">
+            <div>
+              <strong>One-time narration setup</strong>
+              <p>{modelState.error || error || modelState.stage || 'The local Kokoro model must be downloaded before narration can begin.'}</p>
             </div>
-            <div className="narration-controls">
-              <label>Provider<select value={preferences.provider} onChange={(event) => { stop(); updatePreferences({ ...preferencesRef.current, provider: event.target.value === 'system' ? 'system' : 'kokoro' }); }}><option value="kokoro">Kokoro neural</option><option value="system">Local system voice</option></select></label>
-              <label className="check-setting"><input type="checkbox" checked={preferences.highlightEnabled} onChange={(event) => updatePreferences({ ...preferencesRef.current, highlightEnabled: event.target.checked })} /> Highlight passage</label>
-              <label className="check-setting"><input type="checkbox" checked={preferences.autoScrollEnabled} onChange={(event) => updatePreferences({ ...preferencesRef.current, autoScrollEnabled: event.target.checked })} /> Auto-scroll</label>
-            </div>
-            <div className="voice-library">
-              <strong>Choose narrator</strong>
-              <div className="voice-filters">
-                <select aria-label="Narrator voice" value={preferences.voice} onChange={(event) => { stop(); clearGeneratedAudio(); updatePreferences({ ...preferencesRef.current, voice: event.target.value }); }}>
-                  {KOKORO_VOICES.map((voice) => <option key={voice[0]} value={voice[0]}>{voice[1]} · {voice[3]}</option>)}
-                </select>
-                <button type="button" onClick={() => void previewVoice()}>Preview selected voice</button>
-              </div>
-            </div>
-            <fieldset className="narration-tuning">
-              <legend>Narration tuning</legend>
-              <label>Sentence pause target <input type="range" min="150" max="500" step="25" value={preferences.sentencePauseMs} onChange={(event) => updateNarrationTuning({ ...preferencesRef.current, sentencePauseMs: Number(event.target.value) })} /><span>{preferences.sentencePauseMs}ms</span></label>
-              <label>Paragraph pause target <input type="range" min="350" max="1000" step="50" value={preferences.paragraphPauseMs} onChange={(event) => updateNarrationTuning({ ...preferencesRef.current, paragraphPauseMs: Number(event.target.value) })} /><span>{preferences.paragraphPauseMs}ms</span></label>
-              <label>Heading pause target <input type="range" min="500" max="1400" step="50" value={preferences.headingPauseMs} onChange={(event) => updateNarrationTuning({ ...preferencesRef.current, headingPauseMs: Number(event.target.value) })} /><span>{preferences.headingPauseMs}ms</span></label>
-              <label className="check-setting"><input type="checkbox" checked={preferences.smartAbbreviations} onChange={(event) => updateNarrationTuning({ ...preferencesRef.current, smartAbbreviations: event.target.checked })} /> Smart abbreviation expansion</label>
-              <label className="check-setting"><input type="checkbox" checked={preferences.skipCitations} onChange={(event) => updateNarrationTuning({ ...preferencesRef.current, skipCitations: event.target.checked })} /> Skip citation markers</label>
-              <button type="button" onClick={resetNarrationTuning}>Reset tuning</button>
-            </fieldset>
-            <dl className="narration-diagnostics">
-              <div><dt>Initialization</dt><dd>{kokoroMetrics.initializationMs ? `${kokoroMetrics.initializationKind} ${(kokoroMetrics.initializationMs / 1000).toFixed(2)}s` : 'Not initialized'}</dd></div>
-              <div><dt>First audible audio</dt><dd>{firstAudibleAt.current ? `${((firstAudibleAt.current - sessionStartedAt.current) / 1000).toFixed(2)}s` : '—'}</dd></div>
-              <div><dt>Playable buffer</dt><dd>{bufferedPlaybackSeconds().toFixed(1)}s · {cache.current.size} chunks</dd></div>
-              <div><dt>Audio memory</dt><dd>{(audioMemoryBytes / 1024 / 1024).toFixed(1)} MB</dd></div>
-              <div><dt>Average generation</dt><dd>{averageGenerationMs ? `${(averageGenerationMs / 1000).toFixed(2)}s` : '—'}</dd></div>
-              <div><dt>Playback</dt><dd>{preferences.playbackRate}× · {underruns} underruns</dd></div>
-            </dl>
-            <div className="narration-model-actions">
-              <span>{modelState.stage}{modelState.storageBytes ? ` · ${(modelState.storageBytes / 1024 / 1024).toFixed(1)} MB` : ''}</span>
-              {modelState.lifecycle === 'NOT_INSTALLED' || modelState.lifecycle === 'ERROR' ? <button type="button" onClick={() => void installTtsModel().then(setModelState)}>{modelState.lifecycle === 'ERROR' ? 'Retry setup' : 'Enable AI narration'}</button> : null}
-              {['CHECKING', 'DOWNLOADING', 'VERIFYING'].includes(modelState.lifecycle) && <button type="button" onClick={() => void cancelTtsModelInstall().then(setModelState)}>Cancel setup</button>}
-              {['INSTALLED', 'READY'].includes(modelState.lifecycle) && <><button type="button" onClick={() => start()}>Restart article</button><button type="button" onClick={() => void handleRemoveModel()}>Remove model</button></>}
-            </div>
-            {modelState.lifecycle === 'NOT_INSTALLED' && <p className="narration-download-note">Optional one-time setup downloads the Kokoro model and Heart and Michael voices. Setup continues if this panel closes.</p>}
-            {modelState.lifecycle === 'DOWNLOADING' && <div className="narration-setup-progress"><progress value={modelState.percent ?? undefined} max="100" /><span>{modelState.percent === null ? 'Working…' : `${modelState.percent.toFixed(1)}%`} · {(modelState.downloadedBytes / 1024 / 1024).toFixed(1)} MB{modelState.totalBytes ? ` / ${(modelState.totalBytes / 1024 / 1024).toFixed(1)} MB` : ''}</span></div>}
-            {modelState.error && <p className="narration-error" role="alert">{modelState.error}</p>}
-            {error && <p className="narration-error" role="alert">{error} <button type="button" onClick={() => start()}>Retry</button></p>}
-          </div>}
-          <div className="narration-compact">
-            <button type="button" onClick={() => void playIndex(Math.max(0, currentIndex - 1))} aria-label="Previous passage">‹</button>
-            <button className="narration-play" type="button" onClick={needsStart ? () => start() : togglePlayback}>{status === 'playing' ? 'Pause' : needsStart && preferences.provider === 'kokoro' && !getKokoroBackend() ? 'Initialize & play' : 'Play'}</button>
-            <button type="button" onClick={stop}>Stop</button>
-            <button type="button" onClick={() => void playIndex(Math.min(chunks.length - 1, currentIndex + 1))} aria-label="Next passage">›</button>
-            <div className="narration-summary">
-              <strong title={articleTitle}>{articleTitle}</strong>
-              <span>{selectedVoice?.[1] ?? preferences.voice} · {providerLabel}</span>
-              <span>{status} · passage {chunks.length ? currentIndex + 1 : 0}/{chunks.length}</span>
-              <small>{statusDetail}</small>
-            </div>
-            <label className="narration-speed" aria-label="Playback speed"><select value={preferences.playbackRate} onChange={(event) => updatePreferences({ ...preferencesRef.current, playbackRate: Number(event.target.value) })}>{PLAYBACK_RATES.map((rate) => <option key={rate} value={rate}>{rate}×</option>)}</select></label>
-            <label className="narration-volume" aria-label="Volume"><span>Vol</span><input type="range" min="0" max="1" step="0.05" value={preferences.volume} onChange={(event) => updatePreferences({ ...preferencesRef.current, volume: Number(event.target.value) })} /></label>
-            <button type="button" onClick={() => setExpanded((value) => !value)} aria-expanded={expanded} aria-label="Expand audio settings">{expanded ? '⌄' : '⌃'}</button>
-            <button type="button" onClick={closePlayer} aria-label="Close narration player">×</button>
+            {setupRunning && <div className="narration-setup-progress">
+              <progress value={modelState.percent ?? undefined} max="100" aria-label="Narration model setup progress" />
+              <span>{modelState.percent === null ? 'Preparing…' : `${modelState.percent.toFixed(0)}%`}</span>
+            </div>}
+            {setupRunning
+              ? <button type="button" onClick={() => void cancelSetup()}>Cancel</button>
+              : <button type="button" onClick={retrySetup}>Retry setup</button>}
           </div>
-          <progress value={progress} max="100" aria-label="Narration passage progress" />
+        </section>
+      ), document.body)}
+      {open && chunks.length > 0 && createPortal((
+        <section className="narration-player" aria-label="Narration player">
+          {preparing ? <div className="narration-preparing" role="status">
+            <span className="narration-spinner" aria-hidden="true" />
+            <strong>Preparing narration…</strong>
+          </div> : <div className="narration-compact">
+            <button type="button" onClick={() => navigateParagraph(-1)} disabled={!chunks.length || currentParagraph === 0} aria-label="Previous paragraph" title="Previous paragraph">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M11 6 5 12l6 6M19 6l-6 6 6 6" /></svg>
+            </button>
+            <button className={`narration-play${autoplayBlocked ? ' autoplay-blocked' : ''}`} type="button" onClick={needsStart && !autoplayBlocked ? () => {
+              const previous = lastNarration.current;
+              if (previous) void requestNarration(previous);
+              else requestDefaultNarration();
+            } : togglePlayback} aria-label={playLabel} title={playLabel}>
+              {autoplayBlocked
+                ? 'Resume'
+                : status === 'playing'
+                ? <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" /></svg>
+                : <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7Z" /></svg>}
+            </button>
+            <button type="button" onClick={() => navigateParagraph(1)} disabled={!chunks.length || currentParagraph >= paragraphStarts.length - 1} aria-label="Next paragraph" title="Next paragraph">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m5 6 6 6-6 6M13 6l6 6-6 6" /></svg>
+            </button>
+            <div className="narration-progress" aria-label={`Paragraph ${paragraphStarts.length ? currentParagraph + 1 : 0} of ${paragraphStarts.length}`}>
+              <span aria-hidden="true">{paragraphStarts.length ? currentParagraph + 1 : 0} / {paragraphStarts.length}</span>
+              <progress value={progress} max="100" aria-hidden="true" />
+            </div>
+            <label className="narration-option">
+              <span className="narration-option-label">Voice</span>
+              <select value={voice} onChange={(event) => applyVoicePreference(event.target.value)} aria-label="Narrator voice">
+                {KOKORO_VOICES.map(([id, name, , gender]) => <option key={id} value={id}>{name} ({gender})</option>)}
+              </select>
+            </label>
+            <label className="narration-option narration-speed">
+              <span className="narration-option-label">Speed</span>
+              <select value={playbackRate} onChange={(event) => applySpeedPreference(Number(event.target.value))} aria-label="Narration speed">
+                {PLAYBACK_RATES.map((rate) => <option key={rate} value={rate}>{rate}x</option>)}
+              </select>
+            </label>
+            {status === 'completed' && <span className="narration-completed" role="status">Completed</span>}
+          </div>}
+          <button className="narration-close" type="button" onClick={closeNarration} aria-label="Close narration" title="Close narration">×</button>
+          <p className="narration-live-status" role="status" aria-live="polite">{error || `${articleTitle}: ${status}`}</p>
         </section>
       ), document.body)}
     </>
