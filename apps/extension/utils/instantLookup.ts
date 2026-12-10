@@ -1,11 +1,21 @@
-export interface InstantLookupConfig { enabled: boolean }
+export interface InstantLookupConfig { enabled: boolean; dictionaryEnabled?: boolean }
+
+interface InstantLookupState { destroy(): void; summarize(text: string, range: Range): void }
+
+export function openArticleSummary(text: string, anchor: Element): boolean {
+  const state = (window as typeof window & { __lexiwebInstantLookup?: InstantLookupState }).__lexiwebInstantLookup;
+  if (!state || !text.trim()) return false;
+  const range = document.createRange();
+  range.selectNode(anchor);
+  state.summarize(text, range);
+  return true;
+}
 
 export function runInstantLookup(config: InstantLookupConfig | null): void {
   const stateKey = '__lexiwebInstantLookup';
   type LookupMeaning = { partOfSpeech: string; definition: string; examples: string[]; synonyms: string[] };
   type LookupResult = { query: string; headword: string | null; meanings: LookupMeaning[]; matchedBy: string; latencyMs: number };
-  type LookupState = { destroy(): void };
-  const page = window as typeof window & { [stateKey]?: LookupState };
+  const page = window as typeof window & { [stateKey]?: InstantLookupState };
   page[stateKey]?.destroy();
   delete page[stateKey];
   if (!config?.enabled) return;
@@ -21,6 +31,8 @@ export function runInstantLookup(config: InstantLookupConfig | null): void {
   let selectionInProgress = false;
   let selectionChangedDuringPointer = false;
   let suppressSelectionButtonUntil = 0;
+  let activeAIConnection: { disconnect(): void; postMessage(message: unknown): void } | null = null;
+  let floatingCardController: { constrain(): void; destroy(): void } | null = null;
   const clearSelectionTimer = () => {
     if (selectionTimer !== null) window.clearTimeout(selectionTimer);
     selectionTimer = null;
@@ -32,6 +44,10 @@ export function runInstantLookup(config: InstantLookupConfig | null): void {
   };
   const cleanupPopover = () => {
     requestRevision += 1;
+    activeAIConnection?.disconnect();
+    activeAIConnection = null;
+    floatingCardController?.destroy();
+    floatingCardController = null;
     host?.remove();
     host = null;
     hostKind = null;
@@ -46,10 +62,11 @@ export function runInstantLookup(config: InstantLookupConfig | null): void {
   const isExcluded = (node: Node | null) => {
     const element = node instanceof Element ? node : node?.parentElement;
     const root = element?.getRootNode();
-    if (root instanceof ShadowRoot && (root.host.id === 'lexiweb-dictionary-card' || root.host.id === 'lexiweb-dictionary-lookup')) return true;
-    return Boolean(element?.closest('input, textarea, select, button, code, pre, [contenteditable], [role="textbox"], .monaco-editor, .CodeMirror, #lexiweb-dictionary-card, #lexiweb-dictionary-lookup'));
+    if (root instanceof ShadowRoot && (root.host.id === 'lexiweb-selection-card' || root.host.id === 'lexiweb-selection-tools')) return true;
+    return Boolean(element?.closest('input, textarea, select, button, code, pre, [contenteditable], [role="textbox"], .monaco-editor, .CodeMirror, #lexiweb-selection-card, #lexiweb-selection-tools'));
   };
   const position = () => {
+    if (floatingCardController) { floatingCardController.constrain(); return; }
     if (!host || !activeRange) return;
     const anchor = activeRange.getBoundingClientRect();
     const card = host.getBoundingClientRect();
@@ -66,7 +83,7 @@ export function runInstantLookup(config: InstantLookupConfig | null): void {
   const createCard = (word: string) => {
     host = document.createElement('div');
     hostKind = 'card';
-    host.id = 'lexiweb-dictionary-card';
+    host.id = 'lexiweb-selection-card';
     host.style.cssText = 'position:fixed;z-index:2147483646;left:10px;top:10px;width:min(360px,calc(100vw - 20px));';
     const pageColors = getComputedStyle(document.body);
     if (pageColors.backgroundColor !== 'rgba(0, 0, 0, 0)') {
@@ -198,12 +215,139 @@ export function runInstantLookup(config: InstantLookupConfig | null): void {
     });
   };
 
-  const showLookupButton = (word: string, range: Range) => {
+  const openAIResult = (kind: 'simplify' | 'summarize', sourceText: string, range: Range) => {
+    cleanupPopover();
+    activeRange = range.cloneRange();
+    host = document.createElement('div');
+    hostKind = 'card';
+    host.id = 'lexiweb-selection-card';
+    host.style.cssText = 'position:fixed;z-index:2147483646;left:10px;top:10px;width:min(440px,calc(100vw - 20px));';
+    const colors = getComputedStyle(document.body);
+    if (colors.backgroundColor !== 'rgba(0, 0, 0, 0)') host.style.setProperty('--reader-background', colors.backgroundColor);
+    host.style.setProperty('--reader-text', colors.color);
+    const root = host.attachShadow({ mode: 'open' });
+    const style = document.createElement('style');
+    style.textContent = `
+      :host { color-scheme:light dark;font-family:Lexend,ui-sans-serif,system-ui,sans-serif; }
+      .card { box-sizing:border-box;width:100%;height:100%;min-width:0;min-height:0;overflow:hidden;padding:16px;display:flex;flex-direction:column;border:1px solid color-mix(in srgb,var(--reader-text,#263d32) 16%,transparent);border-radius:16px;background:var(--reader-background,Canvas);color:var(--reader-text,CanvasText);box-shadow:0 14px 42px rgb(0 0 0 / 24%);font-size:14px;line-height:1.55; }
+      header,.actions,.levels { display:flex;flex:none;align-items:center;gap:8px; }
+      h2 { margin:0;font-size:18px;line-height:1.25; }
+      button { border:1px solid color-mix(in srgb,var(--reader-text,CanvasText) 20%,transparent);border-radius:8px;padding:6px 9px;background:transparent;color:inherit;font:600 12px/1.2 inherit;cursor:pointer; }
+      button:hover,.levels button[aria-pressed="true"] { border-color:#609b7d;background:color-mix(in srgb,#609b7d 14%,transparent); }
+      button:focus-visible { outline:3px solid color-mix(in srgb,#609b7d 45%,transparent);outline-offset:2px; }
+      .close { margin-left:auto;width:30px;height:30px;padding:0;font-size:20px; }
+      .levels { margin-top:14px; }
+      .output { flex:1;min-height:72px;margin:14px 0 0;padding-right:4px;white-space:pre-wrap;overflow-wrap:anywhere;overflow:auto;overscroll-behavior:contain;user-select:text; }
+      .status { flex:none;margin:8px 0 0;color:color-mix(in srgb,var(--reader-text,CanvasText) 65%,transparent);font-size:12px; }
+      .error { color:#a23b32; }
+      .actions { justify-content:flex-end;margin-top:14px; }
+      [hidden] { display:none !important; }
+    `;
+    const card = document.createElement('section');
+    card.className = 'card';
+    card.setAttribute('role', 'dialog');
+    const isSummary = kind === 'summarize';
+    card.setAttribute('aria-label', isSummary ? 'Text summary' : 'Simplified text');
+    const header = document.createElement('header');
+    const title = document.createElement('h2');
+    title.textContent = isSummary ? 'Summary' : 'Simplified text';
+    const close = document.createElement('button');
+    close.type = 'button'; close.className = 'close'; close.setAttribute('aria-label', isSummary ? 'Close summary' : 'Close simplification'); close.textContent = '×';
+    close.addEventListener('click', cleanupPopover);
+    header.append(title, close);
+    const levels = document.createElement('div'); levels.className = 'levels'; levels.setAttribute('aria-label', isSummary ? 'Summary format' : 'Simplification level');
+    const simple = document.createElement('button'); simple.type = 'button'; simple.textContent = isSummary ? 'Key points' : 'Simple';
+    const verySimple = document.createElement('button'); verySimple.type = 'button'; verySimple.textContent = isSummary ? 'Paragraph' : 'Very simple';
+    const output = document.createElement('div'); output.className = 'output'; output.setAttribute('aria-live', 'polite');
+    const status = document.createElement('p'); status.className = 'status';
+    const actions = document.createElement('div'); actions.className = 'actions';
+    const retry = document.createElement('button'); retry.type = 'button'; retry.textContent = 'Retry'; retry.hidden = true;
+    const copy = document.createElement('button'); copy.type = 'button'; copy.textContent = 'Copy'; copy.disabled = true;
+    actions.append(retry, copy); levels.append(simple, verySimple); card.append(header, levels, output, status, actions); root.append(style, card);
+    (document.querySelector('.reader-page') ?? document.documentElement).append(host);
+    const floatingFactory = (window as typeof window & {
+      __lexiwebCreateFloatingCardController?: (options: {
+        host: HTMLElement; root: ShadowRoot; header: HTMLElement; anchor: () => DOMRect;
+        minimum?: { width: number; height: number }; defaultWidth?: number; defaultHeight?: number; label?: string;
+      }) => { constrain(): void; destroy(): void };
+    }).__lexiwebCreateFloatingCardController;
+    floatingCardController = floatingFactory?.({
+      host,
+      root,
+      header,
+      anchor: () => range.getBoundingClientRect(),
+      minimum: { width: 300, height: 240 },
+      defaultWidth: 440,
+      defaultHeight: 360,
+      label: isSummary ? 'summary card' : 'simplification card',
+    }) ?? null;
+    const revision = ++requestRevision;
+    let level: 'simple' | 'very_simple' = 'simple';
+    let requestId = '';
+    let outputText = '';
+    const runtime = (globalThis as typeof globalThis & { chrome?: { runtime?: {
+      connect(options: { name: string }): { postMessage(message: unknown): void; disconnect(): void; onMessage: { addListener(listener: (message: unknown) => void): void } };
+    } } }).chrome?.runtime;
+    const generate = (nextLevel: 'simple' | 'very_simple') => {
+      level = nextLevel;
+      activeAIConnection?.disconnect();
+      activeAIConnection = null;
+      requestId = crypto.randomUUID();
+      outputText = '';
+      output.textContent = '';
+      status.textContent = 'Checking local AI…'; status.className = 'status';
+      retry.hidden = true; copy.disabled = true;
+      simple.setAttribute('aria-pressed', String(level === 'simple'));
+      verySimple.setAttribute('aria-pressed', String(level === 'very_simple'));
+      if (!runtime) { status.textContent = 'Local AI is unavailable in this page.'; status.className = 'status error'; retry.hidden = false; return; }
+      const connection = runtime.connect({ name: 'lexiweb-ai' });
+      activeAIConnection = connection;
+      connection.onMessage.addListener((value: unknown) => {
+        if (revision !== requestRevision || !value || typeof value !== 'object') return;
+        const event = value as { type?: string; requestId?: string; state?: string; text?: string; message?: string };
+        if (event.requestId !== requestId) return;
+        if (event.type === 'state') status.textContent = event.state === 'checking' ? 'Checking local AI…' : (isSummary ? 'Preparing summary…' : 'Simplifying…');
+        if (event.type === 'progress' && event.message) status.textContent = event.message;
+        if (event.type === 'chunk' && typeof event.text === 'string') { outputText += event.text; output.append(document.createTextNode(event.text)); }
+        if (event.type === 'done') {
+          if (isSummary && level === 'simple') {
+            const points = outputText.split(/\n+/).map((line) => line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').trim()).filter(Boolean);
+            if (points.length) {
+              output.replaceChildren();
+              const list = document.createElement('ul');
+              points.forEach((point) => { const item = document.createElement('li'); item.textContent = point; list.append(item); });
+              output.append(list);
+            }
+          }
+          status.textContent = 'Complete'; copy.disabled = !outputText; connection.disconnect(); activeAIConnection = null;
+        }
+        if (event.type === 'cancelled') { status.textContent = 'Cancelled'; connection.disconnect(); activeAIConnection = null; }
+        if (event.type === 'error') { status.textContent = event.message || (isSummary ? 'Summarization failed.' : 'Simplification failed.'); status.className = 'status error'; retry.hidden = false; connection.disconnect(); activeAIConnection = null; }
+      });
+      connection.postMessage(isSummary
+        ? { type: 'summarize', requestId, text: sourceText, format: level === 'simple' ? 'key_points' : 'paragraph' }
+        : { type: 'simplify', requestId, text: sourceText, level });
+    };
+    simple.addEventListener('click', () => { if (level !== 'simple') generate('simple'); });
+    verySimple.addEventListener('click', () => { if (level !== 'very_simple') generate('very_simple'); });
+    retry.addEventListener('click', () => generate(level));
+    copy.addEventListener('click', () => { void navigator.clipboard.writeText(outputText).then(() => { copy.textContent = 'Copied'; window.setTimeout(() => { copy.textContent = 'Copy'; }, 1200); }); });
+    requestAnimationFrame(position);
+    generate(level);
+  };
+
+  const narrateSelection = (text: string) => {
+    const runtime = (globalThis as typeof globalThis & { chrome?: { runtime?: { sendMessage(message: unknown): Promise<unknown> } } }).chrome?.runtime;
+    if (!runtime) return;
+    void runtime.sendMessage({ type: 'LEXIWEB_NARRATE_CAPTURED_SELECTION', text }).then(() => cleanupPopover()).catch(() => {});
+  };
+
+  const showSelectionToolbar = (text: string, word: string | null, range: Range) => {
     cleanupPopover();
     activeRange = range.cloneRange();
     host = document.createElement('div');
     hostKind = 'button';
-    host.id = 'lexiweb-dictionary-lookup';
+    host.id = 'lexiweb-selection-tools';
     host.style.cssText = 'position:fixed;z-index:2147483646;left:10px;top:10px;';
     const colors = getComputedStyle(document.body);
     if (colors.backgroundColor !== 'rgba(0, 0, 0, 0)') host.style.setProperty('--reader-background', colors.backgroundColor);
@@ -212,29 +356,30 @@ export function runInstantLookup(config: InstantLookupConfig | null): void {
     const style = document.createElement('style');
     style.textContent = `
       :host { font-family:Lexend,ui-sans-serif,system-ui,sans-serif; }
-      button { display:flex;align-items:center;gap:6px;padding:7px 10px;border:1px solid color-mix(in srgb,var(--reader-text,#263d32) 18%,transparent);border-radius:999px;background:var(--reader-background,Canvas);color:var(--reader-text,CanvasText);box-shadow:0 6px 20px rgb(0 0 0 / 20%);font:600 12px/1.2 inherit;cursor:pointer; }
+      .tools { display:flex;align-items:center;padding:3px;border:1px solid color-mix(in srgb,var(--reader-text,#263d32) 18%,transparent);border-radius:999px;background:var(--reader-background,Canvas);color:var(--reader-text,CanvasText);box-shadow:0 6px 20px rgb(0 0 0 / 20%); }
+      button { display:flex;align-items:center;gap:5px;padding:6px 9px;border:0;border-radius:999px;background:transparent;color:inherit;font:600 12px/1.2 inherit;cursor:pointer; }
       button:hover { border-color:#609b7d; }
       button:focus-visible { outline:3px solid color-mix(in srgb,#609b7d 45%,transparent);outline-offset:2px; }
       svg { width:15px;height:15px;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.8; }
     `;
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.setAttribute('aria-label', `Look up ${word}`);
-    button.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H11v16H6.5A2.5 2.5 0 0 0 4 21.5Z"/><path d="M20 5.5A2.5 2.5 0 0 0 17.5 3H13v16h4.5a2.5 2.5 0 0 1 2.5 2.5Z"/></svg><span>Look up</span>';
     const capturedRange = range.cloneRange();
-    button.addEventListener('pointerdown', (event) => event.preventDefault());
-    button.addEventListener('click', () => openDefinition(word, capturedRange));
-    root.append(style, button);
+    const tools = document.createElement('div'); tools.className = 'tools'; tools.setAttribute('role', 'toolbar'); tools.setAttribute('aria-label', 'Selected text actions');
+    const addAction = (label: string, action: () => void) => { const button = document.createElement('button'); button.type = 'button'; button.textContent = label; button.addEventListener('pointerdown', (event) => event.preventDefault()); button.addEventListener('click', action); tools.append(button); };
+    if (word && config.dictionaryEnabled !== false) addAction('Look up', () => openDefinition(word, capturedRange));
+    addAction('Listen', () => narrateSelection(text));
+    addAction('Simplify', () => openAIResult('simplify', text, capturedRange));
+    addAction('Summarize', () => openAIResult('summarize', text, capturedRange));
+    root.append(style, tools);
     (document.querySelector('.reader-page') ?? document.documentElement).append(host);
     requestAnimationFrame(position);
   };
 
-  const captureSelection = (): { word: string; range: Range } | null => {
+  const captureSelection = (): { text: string; word: string | null; range: Range } | null => {
     const selection = window.getSelection();
     if (!selection || selection.rangeCount !== 1 || selection.isCollapsed || isExcluded(selection.anchorNode) || isExcluded(selection.focusNode)) return null;
-    const word = normalizeSelection(selection.toString());
-    if (!word) return null;
-    return { word, range: selection.getRangeAt(0).cloneRange() };
+    const text = selection.toString();
+    if (!text.trim() || text.length > 8_000) return null;
+    return { text, word: normalizeSelection(text), range: selection.getRangeAt(0).cloneRange() };
   };
 
   const eligibleLink = (target: EventTarget | null): HTMLAnchorElement | null => {
@@ -264,7 +409,8 @@ export function runInstantLookup(config: InstantLookupConfig | null): void {
       event.stopImmediatePropagation();
     }
     const captured = captureSelection();
-    if (captured) openDefinition(captured.word, captured.range);
+    if (captured?.word && config.dictionaryEnabled !== false) openDefinition(captured.word, captured.range);
+    else if (captured) showSelectionToolbar(captured.text, captured.word, captured.range);
   };
 
   const handleLinkClick = (event: MouseEvent) => {
@@ -298,8 +444,8 @@ export function runInstantLookup(config: InstantLookupConfig | null): void {
       selectionTimer = null;
       if (performance.now() < suppressSelectionButtonUntil) return;
       const current = captureSelection();
-      if (!current || current.word !== captured.word) return;
-      showLookupButton(captured.word, captured.range);
+      if (!current || current.text !== captured.text) return;
+      showSelectionToolbar(captured.text, captured.word, captured.range);
     }, 300);
   };
 
@@ -322,7 +468,7 @@ export function runInstantLookup(config: InstantLookupConfig | null): void {
     if (host && event.target !== host && !host.contains(event.target as Node)) cleanupPopover();
   };
   const handleKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') { clearSelectionTimer(); clearNavigationTimer(); cleanupPopover(); } };
-  const handleScroll = () => { clearSelectionTimer(); cleanupPopover(); };
+  const handleScroll = () => { clearSelectionTimer(); if (hostKind === 'card') position(); else cleanupPopover(); };
   const handleResize = () => position();
   document.addEventListener('dblclick', handleDoubleClick);
   document.addEventListener('click', handleLinkClick, true);
@@ -332,7 +478,7 @@ export function runInstantLookup(config: InstantLookupConfig | null): void {
   document.addEventListener('keydown', handleKeyDown);
   window.addEventListener('scroll', handleScroll, true);
   window.addEventListener('resize', handleResize);
-  page[stateKey] = { destroy() {
+  page[stateKey] = { summarize: (text, range) => openAIResult('summarize', text, range), destroy() {
     clearSelectionTimer();
     clearNavigationTimer();
     cleanupPopover();

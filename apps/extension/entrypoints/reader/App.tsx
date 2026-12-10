@@ -20,6 +20,9 @@ import {
 import { runReadingRuler } from '../../utils/readingRuler';
 import { runFocusMode } from '../../utils/focusMode';
 import { runInstantLookup } from '../../utils/instantLookup';
+import { extractReaderArticleText } from '../../utils/articleSummary';
+import { constrainSummaryPercent } from '../../utils/splitView';
+import { installFloatingCardController, installFloatingCardGeometry } from '../../utils/floatingCard';
 import type {
   FontFamily,
   ReadingPreferences,
@@ -35,6 +38,7 @@ import {
   type ReaderTocPreferences,
 } from '../../types/reader';
 import ReaderNarration from '../../components/ReaderNarration';
+import ArticleSummaryPanel from '../../components/ArticleSummaryPanel';
 
 import './App.css';
 
@@ -115,11 +119,16 @@ function App() {
   const [imagesLoaded, setImagesLoaded] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [articleElement, setArticleElement] = useState<HTMLElement | null>(null);
+  const [articleSummarySource, setArticleSummarySource] = useState<string | null>(null);
+  const [summaryPercent, setSummaryPercent] = useState(40);
   const [tocExpanded, setTocExpanded] = useState(
     () => !window.matchMedia('(max-width: 900px)').matches
   );
   const toolbarRef = useRef<HTMLElement>(null);
   const articleRef = useRef<HTMLElement>(null);
+  const articlePaneRef = useRef<HTMLDivElement>(null);
+  const readerMainRef = useRef<HTMLElement>(null);
+  const articlePositionRatio = useRef(0);
   const progressFrame = useRef<number | null>(null);
   const scrollSpyFrame = useRef<number | null>(null);
   const headingElements = useRef<HTMLElement[]>([]);
@@ -135,6 +144,50 @@ function App() {
     () => new URLSearchParams(window.location.search).get('id') ?? '',
     []
   );
+
+  const openArticleSummaryPanel = useCallback(() => {
+    if (!articleRef.current || articleSummarySource) return;
+    const toolbarBottom = toolbarRef.current?.getBoundingClientRect().bottom ?? 0;
+    const articleRect = articleRef.current.getBoundingClientRect();
+    const readableHeight = Math.max(1, window.innerHeight - toolbarBottom);
+    const distance = Math.max(1, articleRef.current.scrollHeight - readableHeight);
+    articlePositionRatio.current = Math.min(1, Math.max(0, (toolbarBottom - articleRect.top) / distance));
+    const source = extractReaderArticleText(articleRef.current, session?.article.title);
+    if (!source) return;
+    setSummaryPercent(40);
+    setArticleSummarySource(source);
+    requestAnimationFrame(() => {
+      const main = readerMainRef.current;
+      const pane = articlePaneRef.current;
+      if (!main || !pane) return;
+      pane.scrollTop = articlePositionRatio.current * Math.max(0, pane.scrollHeight - pane.clientHeight);
+      const toolbarHeight = toolbarRef.current?.getBoundingClientRect().height ?? 0;
+      window.scrollTo({ top: main.getBoundingClientRect().top + window.scrollY - toolbarHeight });
+    });
+  }, [articleSummarySource, session?.article.title]);
+
+  const closeArticleSummaryPanel = useCallback(() => {
+    const pane = articlePaneRef.current;
+    if (pane) {
+      articlePositionRatio.current = pane.scrollTop / Math.max(1, pane.scrollHeight - pane.clientHeight);
+    }
+    setArticleSummarySource(null);
+    requestAnimationFrame(() => {
+      const article = articleRef.current;
+      if (!article) return;
+      const toolbarHeight = toolbarRef.current?.getBoundingClientRect().height ?? 0;
+      const articleTop = article.getBoundingClientRect().top + window.scrollY;
+      const distance = Math.max(0, article.scrollHeight - (window.innerHeight - toolbarHeight));
+      window.scrollTo({ top: articleTop + articlePositionRatio.current * distance - toolbarHeight });
+    });
+  }, []);
+
+  const resizeSummary = useCallback((clientX: number) => {
+    const main = readerMainRef.current;
+    if (!main) return;
+    const rect = main.getBoundingClientRect();
+    setSummaryPercent(constrainSummaryPercent(rect.width, rect.right, clientX));
+  }, []);
 
   useEffect(() => {
     const query = window.matchMedia('(max-width: 900px)');
@@ -176,7 +229,9 @@ function App() {
   }, [articleId]);
 
   useEffect(() => {
-    runInstantLookup({ enabled: preferences.instantLookupEnabled });
+    installFloatingCardGeometry();
+    installFloatingCardController();
+    runInstantLookup({ enabled: true, dictionaryEnabled: preferences.instantLookupEnabled });
     return () => runInstantLookup(null);
   }, [preferences.instantLookupEnabled]);
 
@@ -213,13 +268,19 @@ function App() {
       progressFrame.current = null;
       const article = articleRef.current;
       if (!article) return;
+      const pane = articlePaneRef.current;
+      if (articleSummarySource && pane) {
+        const distance = Math.max(1, pane.scrollHeight - pane.clientHeight);
+        setProgress(Math.round((Math.min(distance, pane.scrollTop) / distance) * 100));
+        return;
+      }
       const rect = article.getBoundingClientRect();
       const start = window.scrollY + rect.top;
       const distance = Math.max(1, article.scrollHeight - window.innerHeight + 120);
       const current = Math.min(distance, Math.max(0, window.scrollY - start + 80));
       setProgress(Math.round((current / distance) * 100));
     });
-  }, []);
+  }, [articleSummarySource]);
 
   const updateActiveHeading = useCallback(() => {
     scrollSpyFrame.current = null;
@@ -232,8 +293,9 @@ function App() {
       return;
     }
 
-    const toolbarBottom = toolbarRef.current?.getBoundingClientRect().bottom ?? 0;
-    const activationLine = toolbarBottom + 16;
+    const activationLine = articleSummarySource
+      ? (articlePaneRef.current?.getBoundingClientRect().top ?? 0) + 16
+      : (toolbarRef.current?.getBoundingClientRect().bottom ?? 0) + 16;
     let nextActive = headings[0]?.id ?? '';
 
     for (const heading of headings) {
@@ -242,7 +304,7 @@ function App() {
     }
 
     setActiveHeading((current) => current === nextActive ? current : nextActive);
-  }, []);
+  }, [articleSummarySource]);
 
   const scheduleActiveHeadingUpdate = useCallback(() => {
     if (scrollSpyFrame.current !== null) return;
@@ -254,12 +316,15 @@ function App() {
     window.addEventListener('scroll', updateProgress, { passive: true });
     window.addEventListener('resize', updateProgress, { passive: true });
     const article = articleRef.current;
+    const pane = articlePaneRef.current;
+    pane?.addEventListener('scroll', updateProgress, { passive: true });
     article?.addEventListener('load', updateProgress, true);
     updateProgress();
     return () => {
       window.removeEventListener('scroll', updateProgress);
       window.removeEventListener('resize', updateProgress);
       article?.removeEventListener('load', updateProgress, true);
+      pane?.removeEventListener('scroll', updateProgress);
       if (progressFrame.current !== null) cancelAnimationFrame(progressFrame.current);
     };
   }, [status, updateProgress, preferences]);
@@ -298,6 +363,10 @@ function App() {
           '--reader-toolbar-offset',
           `${toolbarOffset}px`
         );
+        document.documentElement.style.setProperty(
+          '--reader-toolbar-height',
+          `${toolbar.getBoundingClientRect().height}px`
+        );
       }
       scheduleActiveHeadingUpdate();
     };
@@ -305,7 +374,9 @@ function App() {
     if (article) resizeObserver.observe(article);
     if (toolbar) resizeObserver.observe(toolbar);
 
+    const pane = articlePaneRef.current;
     window.addEventListener('scroll', scheduleActiveHeadingUpdate, { passive: true });
+    pane?.addEventListener('scroll', scheduleActiveHeadingUpdate, { passive: true });
     window.addEventListener('resize', handleLayoutChange, { passive: true });
     window.addEventListener('scrollend', finishNavigation);
     window.addEventListener('hashchange', selectHashTarget);
@@ -321,6 +392,7 @@ function App() {
     return () => {
       resizeObserver.disconnect();
       window.removeEventListener('scroll', scheduleActiveHeadingUpdate);
+      pane?.removeEventListener('scroll', scheduleActiveHeadingUpdate);
       window.removeEventListener('resize', handleLayoutChange);
       window.removeEventListener('scrollend', finishNavigation);
       window.removeEventListener('hashchange', selectHashTarget);
@@ -333,8 +405,9 @@ function App() {
       headingElements.current = [];
       navigationTarget.current = null;
       document.documentElement.style.removeProperty('--reader-toolbar-offset');
+      document.documentElement.style.removeProperty('--reader-toolbar-height');
     };
-  }, [preparedContent, scheduleActiveHeadingUpdate, status]);
+  }, [articleSummarySource, preparedContent, scheduleActiveHeadingUpdate, status]);
 
   function handleTocNavigation(id: string) {
     navigationTarget.current = id;
@@ -533,6 +606,9 @@ function App() {
         <span className="progress-label" aria-label={`${progress}% read`}>{progress}%</span>
         <div className="toolbar-actions">
             <ReaderNarration article={articleElement} articleTitle={session.article.title} />
+          <button type="button" onClick={openArticleSummaryPanel}>
+            Summarize article
+          </button>
           <button
             type="button"
             aria-expanded={settingsOpen}
@@ -616,7 +692,7 @@ function App() {
         </aside>
       )}
 
-      <div className={`reader-layout ${
+      <div className={`reader-layout ${articleSummarySource ? 'summary-open' : ''} ${
         !tocPreferences.tocVisible || preparedContent.items.length === 0
           ? 'toc-hidden'
           : ''
@@ -645,8 +721,13 @@ function App() {
           </aside>
         )}
 
-        <main className="reader-main">
-          <section className="article-header" id="article-start">
+        <main
+          ref={readerMainRef}
+          className="reader-main"
+          style={articleSummarySource ? { '--summary-pane-percent': `${summaryPercent}%` } as React.CSSProperties : undefined}
+        >
+          <div ref={articlePaneRef} className="reader-article-pane">
+            <section className="article-header" id="article-start">
             <p className="article-source">{session.article.siteName ?? hostname}</p>
             <h1>{session.article.title}</h1>
             {session.article.excerpt && <p className="article-excerpt">{session.article.excerpt}</p>}
@@ -658,13 +739,46 @@ function App() {
               <span>{session.article.estimatedReadingMinutes} min read (estimate)</span>
               <span>{session.article.wordCount.toLocaleString()} words</span>
             </div>
-          </section>
+            </section>
 
-          <article
-            ref={updateArticleRef}
-            className={`reader-article ${preferences.centerReadingContent ? '' : 'not-centered'}`}
-            dangerouslySetInnerHTML={{ __html: preparedContent.html }}
-          />
+            <article
+              ref={updateArticleRef}
+              className={`reader-article ${preferences.centerReadingContent ? '' : 'not-centered'}`}
+              dangerouslySetInnerHTML={{ __html: preparedContent.html }}
+            />
+          </div>
+          {articleSummarySource && (
+            <>
+              <div
+                className="summary-divider"
+                role="separator"
+                aria-label="Resize article summary"
+                aria-orientation="vertical"
+                aria-valuemin={25}
+                aria-valuemax={55}
+                aria-valuenow={Math.round(summaryPercent)}
+                tabIndex={0}
+                onPointerDown={(event) => {
+                  if (event.button !== 0) return;
+                  event.preventDefault();
+                  event.currentTarget.setPointerCapture(event.pointerId);
+                  resizeSummary(event.clientX);
+                }}
+                onPointerMove={(event) => {
+                  if (event.currentTarget.hasPointerCapture(event.pointerId)) resizeSummary(event.clientX);
+                }}
+                onPointerUp={(event) => event.currentTarget.hasPointerCapture(event.pointerId) && event.currentTarget.releasePointerCapture(event.pointerId)}
+                onPointerCancel={(event) => event.currentTarget.hasPointerCapture(event.pointerId) && event.currentTarget.releasePointerCapture(event.pointerId)}
+                onKeyDown={(event) => {
+                  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+                  event.preventDefault();
+                  const step = event.shiftKey ? 1 : 3;
+                  setSummaryPercent((value) => Math.min(55, Math.max(25, value + (event.key === 'ArrowLeft' ? step : -step))));
+                }}
+              />
+              <ArticleSummaryPanel sourceText={articleSummarySource} onClose={closeArticleSummaryPanel} />
+            </>
+          )}
         </main>
       </div>
     </div>

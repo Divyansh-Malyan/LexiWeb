@@ -30,6 +30,23 @@ export async function openSelectionNarration(
   });
 }
 
+export async function openCapturedSelectionNarration(
+  text: string,
+  sourceUrl: string
+): Promise<void> {
+  if (text.trim().length < 2) throw new Error('Select some webpage text first.');
+  const id = crypto.randomUUID();
+  const session: SelectionNarrationSession = {
+    text,
+    sourceUrl,
+    expiresAt: Date.now() + 60 * 60 * 1000,
+  };
+  await browser.storage.session.set({ [`${TTS_SESSION_PREFIX}${id}`]: session });
+  await browser.tabs.create({
+    url: browser.runtime.getURL(`/narration.html?id=${encodeURIComponent(id)}`),
+  });
+}
+
 export async function getSelectionNarration(
   id: string
 ): Promise<SelectionNarrationSession | null> {

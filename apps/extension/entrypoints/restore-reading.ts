@@ -6,6 +6,7 @@ import { DEFAULT_PREFERENCES } from '../constants/defaults';
 import { runReadingRuler } from '../utils/readingRuler';
 import { runFocusMode } from '../utils/focusMode';
 import { runInstantLookup } from '../utils/instantLookup';
+import { installFloatingCardController, installFloatingCardGeometry } from '../utils/floatingCard';
 import { defineUnlistedScript } from 'wxt/utils/define-unlisted-script';
 
 export default defineUnlistedScript(async () => {
@@ -64,7 +65,9 @@ export default defineUnlistedScript(async () => {
       : null
   );
 
-  runInstantLookup({ enabled: preferences.instantLookupEnabled });
+  installFloatingCardGeometry();
+  installFloatingCardController();
+  runInstantLookup({ enabled: true, dictionaryEnabled: preferences.instantLookupEnabled });
 
   if (preferences.theme === 'original') {
     runThemeEngine(null);

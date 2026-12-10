@@ -23,6 +23,7 @@ import {
   type FocusModeConfig,
 } from '../utils/focusMode';
 import { runInstantLookup } from '../utils/instantLookup';
+import { installFloatingCardController, installFloatingCardGeometry } from '../utils/floatingCard';
 
 // ==========================================
 // Get active tab
@@ -149,8 +150,16 @@ export async function applyPreferences(
   if (!previousPreferences || previousPreferences.instantLookupEnabled !== preferences.instantLookupEnabled) {
     await browser.scripting.executeScript({
       target: { tabId },
+      func: installFloatingCardGeometry,
+    });
+    await browser.scripting.executeScript({
+      target: { tabId },
+      func: installFloatingCardController,
+    });
+    await browser.scripting.executeScript({
+      target: { tabId },
       func: runInstantLookup,
-      args: [{ enabled: preferences.instantLookupEnabled }],
+      args: [{ enabled: true, dictionaryEnabled: preferences.instantLookupEnabled }],
     });
   }
 
